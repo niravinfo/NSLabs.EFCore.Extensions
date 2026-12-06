@@ -50,14 +50,25 @@ internal static class ModelScopedCache
     private static TStore GetOrAddCore<TArg, TStore>(IAnnotatable metadata, string key, TArg arg, Func<TArg, TStore> factory)
         where TStore : class
     {
-        // Fast path, lock-free: the annotation exists after the first hit.
+        // Fast path, lock-free. Thread-safety is verified, not assumed: on the referenced
+        // EF Core versions (10.0.15 and 11.0.0, both TFMs of this library), the runtime
+        // annotation store behind IAnnotatable — AnnotatableBase._runtimeAnnotations — is a
+        // System.Collections.Concurrent.ConcurrentDictionary<string, Annotation> (inspection
+        // of the shipped assemblies; see the Task 2 report). Its contract guarantees that
+        // concurrent readers racing a writer observe either no entry or the fully published
+        // entry, and never a torn state; our values are reference types fully constructed
+        // before publication, so a reader can only see "absent" (and fall through to the
+        // cold path) or the complete TStore.
         if (metadata.FindRuntimeAnnotationValue(key) is TStore existing)
         {
             return existing;
         }
 
-        // Cold path: EF's annotation accessors are not guaranteed atomic, so creation is
-        // serialized per metadata object (a model is built once; this lock is cold-only).
+        // Cold path: creation is serialized per metadata object so AddRuntimeAnnotation
+        // cannot run twice for the same key (EF is free to throw on duplicate keys), and
+        // the double-check after taking the lock resolves races consistently. A model is
+        // built once per application, so this lock runs only on first-touch, never on the
+        // hot path.
         lock (metadata)
         {
             if (metadata.FindRuntimeAnnotationValue(key) is TStore raced)

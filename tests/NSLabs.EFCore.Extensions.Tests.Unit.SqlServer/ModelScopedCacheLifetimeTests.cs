@@ -156,3 +156,51 @@ public class ModelScopedCacheLifetimeTests
         }
     }
 }
+
+/// <summary>
+/// Focused race coverage for <see cref="ModelScopedCache"/> fast/cold paths: many threads
+/// read the same cache entries on one shared model while other threads may still be
+/// creating them. Every read must return the same value EF itself computes, with no
+/// exceptions and no torn results.
+/// </summary>
+public class ModelScopedCacheConcurrencyTests
+{
+    [Fact]
+    public async Task Concurrent_readers_racing_creators_see_consistent_values()
+    {
+        var builder = new DbContextOptionsBuilder<TestDbContext>()
+            .UseSqlServer("Server=tcp:localhost,1433;Database=BulkExtensionsTest;User Id=test;Password=test;TrustServerCertificate=True;");
+        using var context = new TestDbContext(builder.Options);
+
+        var model = (IModel)context.Model;
+        var entityType = ModelBinder.ResolveEntityType<Item>(model);
+        var properties = entityType.GetProperties().ToArray();
+
+        // Expected values computed through EF directly, before any NSLabs cache is warmed,
+        // so every assertion below checks cache-path equality rather than a pre-warmed value.
+        var expectedTable = entityType.GetTableName()!;
+        var table = StoreObjectIdentifier.Create(entityType, StoreObjectType.Table)!.Value;
+        var expectedColumns = properties
+            .Select(p => (Property: p, Column: p.GetColumnName(table)!))
+            .ToArray();
+        var idProperty = entityType.FindProperty(nameof(Item.Id))!;
+        var instance = new Item { Id = 7, Status = OrderStatus.Shipped, Key1 = "K" };
+
+        var threads = Enumerable.Range(0, Environment.ProcessorCount * 2).Select(_ => Task.Run(() =>
+        {
+            for (var i = 0; i < 15_000; i++)
+            {
+                Assert.Equal(expectedTable, ModelBinder.GetTableName(entityType));
+                foreach (var (property, column) in expectedColumns)
+                {
+                    Assert.Equal(column, ModelBinder.GetColumnName(property, entityType));
+                }
+
+                Assert.Equal((int)OrderStatus.Shipped, ModelBinder.ConvertToProvider(entityType.FindProperty(nameof(Item.Status))!, OrderStatus.Shipped));
+                Assert.Equal(7, ModelBinder.ReadMemberValue(idProperty, instance));
+            }
+        })).ToArray();
+
+        await Task.WhenAll(threads);
+    }
+}

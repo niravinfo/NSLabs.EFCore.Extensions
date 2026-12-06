@@ -543,6 +543,10 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
         // (model-scoped, immutable) so the per-row path never touches metadata lookups.
         // The discriminator column (when present) is a shadow property: its value is the
         // fixed discriminator value, so it needs no getter.
+        // Note: because accessors are now created eagerly per batch, an invalid insert
+        // column (e.g. a shadow property other than the discriminator) fails at bind time
+        // even for zero-row batches instead of on the first row — an intentional and
+        // design-aligned error-timing change (resolution once per operation).
         var insertAccessors = insertColumns
             .Select(p => (Property: p, Accessor: ReferenceEquals(p, discriminator) ? null : ModelBinder.CreateMemberAccessor(p)))
             .ToArray();
@@ -659,8 +663,10 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
                 foreach (var (property, accessor) in bindableAccessors)
                 {
                     // Same as CreateAssignment minus the per-row re-resolution: values are
-                    // still converted with the property's model-scoped converter, and
-                    // EnsureWritable already validated these properties before the loop.
+                    // still converted with the property's model-scoped converter. Writability
+                    // is guaranteed by the IsBindableScalar filter that built this list
+                    // (ValueGenerated.Never, non-shadow, has CLR member), so per-row
+                    // EnsureWritable checks were redundant, not relied upon.
                     operation.Assignments.Add(new BoundAssignment
                     {
                         Property = property,
