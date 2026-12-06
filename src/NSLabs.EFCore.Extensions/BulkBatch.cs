@@ -539,19 +539,36 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
             spec.Guard = LinqPredicateTranslator.Translate(builder.Guard, entityType, builder.Guard.Parameters[0]);
         }
 
+        // Resolution hoisted out of the row loop: accessors are resolved once per batch
+        // (model-scoped, immutable) so the per-row path never touches metadata lookups.
+        // The discriminator column (when present) is a shadow property: its value is the
+        // fixed discriminator value, so it needs no getter.
+        var insertAccessors = insertColumns
+            .Select(p => (Property: p, Accessor: ReferenceEquals(p, discriminator) ? null : ModelBinder.CreateMemberAccessor(p)))
+            .ToArray();
+        object? discriminatorResolvedValue = discriminator is null ? null : ModelBinder.ConvertToProvider(discriminator, discriminatorValue);
+
         foreach (var row in builder.Rows)
         {
             var insertValues = new List<BoundAssignment>(insertColumns.Count);
-            foreach (var property in insertColumns)
+            foreach (var (property, accessor) in insertAccessors)
             {
-                var raw = ReferenceEquals(property, discriminator)
-                    ? discriminatorValue
-                    : ModelBinder.ReadMemberValue(property, row!);
+                // A null accessor marks the discriminator column (a shadow property):
+                // its value is the fixed, already-converted discriminator value.
+                if (accessor is null)
+                {
+                    insertValues.Add(new BoundAssignment
+                    {
+                        Property = property,
+                        Value = discriminatorResolvedValue
+                    });
+                    continue;
+                }
 
                 insertValues.Add(new BoundAssignment
                 {
                     Property = property,
-                    Value = ModelBinder.ConvertToProvider(property, raw)
+                    Value = accessor.Convert(accessor.Read(row!))
                 });
             }
 
@@ -595,6 +612,16 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
 
         var bindableProperties = bindableList.ToArray();
 
+        // Resolution hoisted out of the row loop (see CreateMemberAccessor): the hot path
+        // below only invokes immutable delegates per row. Accessors are resolved lazily so
+        // paths that never use them (delete-only, explicit match) pay no resolution cost.
+        var keyAccessors = match is null
+            ? primaryKey.Properties.Select(static p => (Property: p, Accessor: ModelBinder.CreateMemberAccessor(p))).ToArray()
+            : [];
+        var bindableAccessors = update
+            ? bindableProperties.Select(static p => (Property: p, Accessor: ModelBinder.CreateMemberAccessor(p))).ToArray()
+            : [];
+
         // Hoisted out of the per-row loop: resolves every mapped property through the EF
         // model and fixes the And/Or tree exactly once. Null when the match expression is
         // not a shape the plan models, in which case each row takes the rewrite below.
@@ -608,12 +635,12 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
 
             if (match is null)
             {
-                foreach (var keyProperty in primaryKey.Properties)
+                foreach (var (keyProperty, keyAccessor) in keyAccessors)
                 {
                     operation.PredicateParts.Add(new SqlBinaryNode(
                         SqlBinaryOperator.Equal,
                         new SqlColumnNode(keyProperty),
-                        new SqlParameterNode(ModelBinder.ConvertToProvider(keyProperty, ModelBinder.ReadMemberValue(keyProperty, row!)))));
+                        new SqlParameterNode(keyAccessor.Convert(keyAccessor.Read(row!)))));
                 }
             }
             else if (matchPlan is not null)
@@ -629,9 +656,16 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
 
             if (update)
             {
-                foreach (var property in bindableProperties)
+                foreach (var (property, accessor) in bindableAccessors)
                 {
-                    operation.Assignments.Add(ModelBinder.CreateAssignment(property, ModelBinder.ReadMemberValue(property, row!)));
+                    // Same as CreateAssignment minus the per-row re-resolution: values are
+                    // still converted with the property's model-scoped converter, and
+                    // EnsureWritable already validated these properties before the loop.
+                    operation.Assignments.Add(new BoundAssignment
+                    {
+                        Property = property,
+                        Value = accessor.Convert(accessor.Read(row!))
+                    });
                 }
             }
 

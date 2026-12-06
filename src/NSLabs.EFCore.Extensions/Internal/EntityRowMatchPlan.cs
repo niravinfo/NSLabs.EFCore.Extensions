@@ -129,7 +129,8 @@ internal sealed class EntityRowMatchPlan
         return new ComparisonNode(
             LinqPredicateTranslator.ToOperator(binary.NodeType),
             columnProperty,
-            rowProperty,
+            ModelBinder.CreateMemberAccessor(columnProperty),
+            ModelBinder.CreateMemberAccessor(rowProperty),
             columnOnLeft: leftOnEntity);
     }
 
@@ -158,7 +159,8 @@ internal sealed class EntityRowMatchPlan
     private sealed class ComparisonNode(
         SqlBinaryOperator op,
         IProperty column,
-        IProperty rowProperty,
+        ModelBinder.MemberAccessor columnAccessor,
+        ModelBinder.MemberAccessor rowAccessor,
         bool columnOnLeft) : Node
     {
         // Equal/NotEqual rewrite an equality against null into an IS [NOT] NULL test;
@@ -169,7 +171,9 @@ internal sealed class EntityRowMatchPlan
 
         public override SqlNode Build(object row)
         {
-            var value = ModelBinder.ReadMemberValue(rowProperty, row);
+            // Resolution happened once per batch in TryBuildComparison; per row only the
+            // immutable delegates run (design doc: never resolve per row).
+            var value = rowAccessor.Read(row);
             var columnNode = new SqlColumnNode(column);
 
             // ConvertedInTree is always false here: it is set only by
@@ -182,11 +186,11 @@ internal sealed class EntityRowMatchPlan
                     return new SqlNullCheckNode(column, isNotNull: op == SqlBinaryOperator.NotEqual);
                 }
 
-                return Wrap(op, columnNode, ModelBinder.ConvertToProvider(column, value));
+                return Wrap(op, columnNode, columnAccessor.Convert(value));
             }
 
             // Mirrors the translator's relational branch: convert only a non-null value.
-            var operand = value is not null ? ModelBinder.ConvertToProvider(column, value) : value;
+            var operand = value is not null ? columnAccessor.Convert(value) : value;
             return Wrap(op, columnNode, operand);
         }
 

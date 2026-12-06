@@ -8,14 +8,51 @@ namespace NSLabs.EFCore.Extensions.Internal;
 
 internal static class ModelBinder
 {
-    // SAFETY S4,S5,S6: caches are read-only after creation, never affect semantics
-    private static readonly ConcurrentDictionary<IProperty, Func<object, object?>> _getterCache = new();
+    // Model-scoped caches (design doc "Caching & lifetime"): every cache whose key or value
+    // references EF model metadata lives as a runtime annotation on the metadata object, so
+    // cache lifetime == model lifetime and transient models are never pinned by statics.
+    // Readonly after creation, never affect semantics (SAFETY S4,S5,S6).
+    private const string TableNameKey = ModelScopedCache.KeyPrefix + "ModelBinder:TableName";
 
-    private static readonly ConcurrentDictionary<IProperty, ValueConverter?> _converterCache = new();
+    private const string ColumnNameKey = ModelScopedCache.KeyPrefix + "ModelBinder:ColumnName";
 
-    private static readonly ConcurrentDictionary<IEntityType, string> _tableNameCache = new();
+    private const string GetterKey = ModelScopedCache.KeyPrefix + "ModelBinder:Getter";
 
-    private static readonly ConcurrentDictionary<(IEntityType EntityType, IProperty Property), string> _columnNameCache = new();
+    private const string ConverterKey = ModelScopedCache.KeyPrefix + "ModelBinder:Converter";
+
+    /// <summary>
+    /// Wraps a possibly-null cached value: runtime annotation values must be non-null.
+    /// </summary>
+    private sealed record ConverterHolder(ValueConverter? Converter);
+
+    /// <summary>
+    /// A per-property, model-scoped pair of the compiled member getter and the provider
+    /// converter. Resolved once per batch/plan and then applied per row, so the hot
+    /// per-row path never touches metadata or annotation lookups (design doc: resolution
+    /// happens at translate time, once per operation — never per row).
+    /// Values are pure immutable delegates; no context or per-operation state.
+    /// </summary>
+    internal sealed record MemberAccessor(Func<object, object?> Getter, ValueConverter? Converter)
+    {
+        public object? Read(object instance) => Getter(instance);
+
+        public object? Convert(object? value)
+            => ModelBinder.ApplyConverter(Converter, value);
+    }
+
+    private sealed class ColumnNameStore
+    {
+        private readonly ConcurrentDictionary<IEntityType, string> _columns = new();
+
+        public string GetOrAdd(IEntityType entityType, IProperty property)
+            => _columns.GetOrAdd(entityType, static (et, p) =>
+            {
+                var table = StoreObjectIdentifier.Create(et, StoreObjectType.Table)
+                    ?? throw new InvalidOperationException($"Cannot resolve table identifier for '{et.DisplayName()}'.");
+                return p.GetColumnName(table)
+                    ?? throw new InvalidOperationException($"Property '{p.Name}' has no column mapping on table '{table.DisplayName()}'.");
+            }, property);
+    }
 
     public static IEntityType ResolveEntityType<TEntity>(IModel model) where TEntity : class
         => model.FindEntityType(typeof(TEntity))
@@ -23,18 +60,12 @@ internal static class ModelBinder
                $"Entity '{typeof(TEntity).Name}' is not part of the DbContext model. Register it via DbSet<TEntity> or modelBuilder.Entity<{typeof(TEntity).Name}>().");
 
     public static string GetTableName(IEntityType entityType)
-        => _tableNameCache.GetOrAdd(entityType, static et => et.GetTableName()
+        => ModelScopedCache.GetOrAdd(entityType, TableNameKey, entityType, static et => et.GetTableName()
            ?? throw new InvalidOperationException($"Entity '{et.DisplayName()}' is not mapped to a relational table."));
 
     public static string GetColumnName(IProperty property, IEntityType entityType)
-        => _columnNameCache.GetOrAdd((entityType, property), static key =>
-        {
-            var (et, prop) = key;
-            var table = StoreObjectIdentifier.Create(et, StoreObjectType.Table)
-                ?? throw new InvalidOperationException($"Cannot resolve table identifier for '{et.DisplayName()}'.");
-            return prop.GetColumnName(table)
-                ?? throw new InvalidOperationException($"Property '{prop.Name}' has no column mapping on table '{table.DisplayName()}'.");
-        });
+        => ModelScopedCache.GetOrAdd(property, ColumnNameKey, property, static _ => new ColumnNameStore())
+            .GetOrAdd(entityType, property);
 
     public static IProperty ResolveSelector(LambdaExpression selector, IEntityType entityType)
     {
@@ -62,7 +93,25 @@ internal static class ModelBinder
         }
 
         // SAFETY S4: cached converter is identical to direct lookup; preserves enum/value-converter correctness
-        var converter = _converterCache.GetOrAdd(property, static p => p.GetValueConverter() ?? p.GetRelationalTypeMapping().Converter);
+        return ApplyConverter(GetConverter(property), value);
+    }
+
+    /// <summary>
+    /// Resolved accessor (getter + converter) for a property. Model-scoped and immutable;
+    /// create once per batch/member-plan and reuse it across rows.
+    /// </summary>
+    internal static MemberAccessor CreateMemberAccessor(IProperty property)
+        => new(GetOrCreateGetter(property), GetConverter(property));
+
+    private static ValueConverter? GetConverter(IProperty property)
+        => ModelScopedCache.GetOrAdd(property, ConverterKey, property, static p => new ConverterHolder(p.GetValueConverter() ?? p.GetRelationalTypeMapping().Converter)).Converter;
+
+    private static object? ApplyConverter(ValueConverter? converter, object? value)
+    {
+        if (value is null)
+        {
+            return null;
+        }
 
         if (converter is not null)
         {
@@ -117,7 +166,19 @@ internal static class ModelBinder
         }
 
         // SAFETY S2: cached getter returns identical value to reflection; preserves sequential semantics
-        var getter = _getterCache.GetOrAdd(property, static p =>
+        return GetOrCreateGetter(property)(instance);
+    }
+
+    private static Func<object, object?> GetOrCreateGetter(IProperty property)
+    {
+        // Shadow properties have no CLR member to read; preserve the diagnostic for all
+        // entry points (including eager MemberAccessor creation).
+        if (property.PropertyInfo is null && property.FieldInfo is null)
+        {
+            throw new InvalidOperationException($"Property '{property.Name}' has no CLR member and cannot be read from an entity instance.");
+        }
+
+        return ModelScopedCache.GetOrAdd(property, GetterKey, property, static p =>
         {
             if (p.PropertyInfo is { } propertyInfo)
             {
@@ -136,8 +197,6 @@ internal static class ModelBinder
             var fieldBoxed = Expression.Convert(fieldAccess, typeof(object));
             return Expression.Lambda<Func<object, object?>>(fieldBoxed, fieldParam).Compile();
         });
-
-        return getter(instance);
     }
 
     public static bool IsBindableScalar(IProperty property)
