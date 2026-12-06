@@ -160,12 +160,18 @@ internal static class LinqPredicateTranslator
             return new SqlColumnNode(resolution.ScalarProperty!);
         }
 
-        // Navigations and JSON members are later tiers. Navigations keep the pre-resolver
-        // diagnostic that a direct navigation member already throws today.
+        // Navigations keep the pre-resolver diagnostic that a direct navigation member
+        // already throws today; JSON reads are emitted so the provider's path function
+        // hosts them (JSON_VALUE on SQL Server).
         if (resolution.Kind is MemberResolutionKind.ReferenceNavigation or MemberResolutionKind.CollectionNavigation)
         {
             throw new InvalidOperationException(
                 $"Property '{entityType.DisplayName()}.{chain[0].Name}' is not part of the EF model and cannot be used in bulk operations.");
+        }
+
+        if (resolution.Kind == MemberResolutionKind.JsonScalar)
+        {
+            return new SqlJsonValueNode(resolution.ContainerColumnName!, resolution.JsonPath!, resolution.ScalarProperty!);
         }
 
         throw new NotSupportedException($"JSON member access '{member}' is not supported in predicates yet.");

@@ -154,3 +154,22 @@ internal sealed class SqlNavigationNode(
 
     public IEntityType RelatedEntityType => Navigation.TargetEntityType;
 }
+
+/// <summary>
+/// A scalar read from a JSON-mapped container column, emitted per provider as its
+/// path function, e.g. JSON_VALUE([Contact], '$.City') on SQL Server. Metadata
+/// spike (EF 10.0.15 / 11.0.0): EF's owned-ToJson mapping puts the container column
+/// on the owner table WITHOUT materializing an IProperty for it, so the node holds
+/// the resolved container column NAME together with the terminal scalar property
+/// (for store typing; a non-string scalar is CAST at emission, matching EF's own
+/// translation). The path is container-relative. Costs 0 parameters: the node is
+/// a pure metadata read, values never live inside it.
+/// </summary>
+internal sealed class SqlJsonValueNode(string containerColumnName, string jsonPath, IProperty scalarProperty) : SqlNode
+{
+    public string ContainerColumnName { get; } = containerColumnName;
+
+    public string JsonPath { get; } = jsonPath;
+
+    public IProperty ScalarProperty { get; } = scalarProperty;
+}

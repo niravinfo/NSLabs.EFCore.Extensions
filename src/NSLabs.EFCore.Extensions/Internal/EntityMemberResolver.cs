@@ -32,11 +32,16 @@ internal enum MemberResolutionKind
 /// </summary>
 internal sealed record MemberResolution(
     MemberResolutionKind Kind,
-    IProperty? ScalarProperty = null,     // ScalarColumn terminal; terminal logical scalar for JsonScalar
-    IProperty? ContainerProperty = null,  // JsonScalar container
-    string? JsonPath = null,              // e.g. "$.Contact.City", precomputed
+    IProperty? ScalarProperty = null,      // ScalarColumn terminal; terminal logical scalar for JsonScalar
+    IProperty? ContainerProperty = null,   // JsonScalar container. Always null in practice: the Task 5
+                                           // spike (EF 10.0.15/11.0.0, owned-ToJson) verified EF maps the
+                                           // container column onto the owner table without an IProperty,
+                                           // so the container travels by name below instead.
+    string? JsonPath = null,               // JsonScalar terminal: container-relative path, e.g. "$.City"
     INavigation? Navigation = null,
-    ITypeBase? NextType = null);          // ComplexMember: continue the walk here
+    ITypeBase? NextType = null,            // ComplexMember: continue the walk here
+    string? ContainerColumnName = null);   // JsonScalar / JSON container hop: the owner-table container
+                                           // column name, from GetContainerColumnName() (spike-verified API)
 
 /// <summary>
 /// Resolves one member (hop) against a type in the EF model, walking complex properties and
@@ -46,8 +51,6 @@ internal sealed record MemberResolution(
 internal static class EntityMemberResolver
 {
     private const string HopCacheKey = ModelScopedCache.KeyPrefix + "EntityMemberResolver:HopCache";
-
-    private const string ContainerColumnNameAnnotation = "Relational:ContainerColumnName";
 
     /// <summary>One hop against an entity type. Cached per metadata object via ModelScopedCache.</summary>
     public static MemberResolution Resolve(IEntityType entityType, MemberInfo member)
@@ -69,16 +72,22 @@ internal static class EntityMemberResolver
         if (FindProperty(type, member) is { } scalar)
         {
             // A property of a JSON-mapped container is addressed by JSON path, not by a same-table column.
-            if (!IsJsonContainer(type))
+            if (GetContainerName(type) is not { } container)
             {
                 return new MemberResolution(MemberResolutionKind.ScalarColumn, ScalarProperty: scalar);
             }
 
+            // Verified against EF 10.0.15 and 11.0.0 by the Task 5 metadata spike:
+            // GetContainerColumnName() is the public relational extension exposing the
+            // container column ("Contact"); it replaces the previous raw-annotation probe,
+            // and no container IProperty exists on the owner (its absence is also verified),
+            // so the resolution carries the resolved column name instead. The path is
+            // container-relative: path functions take the container column separately.
             return new MemberResolution(
                 MemberResolutionKind.JsonScalar,
                 ScalarProperty: scalar,
-                ContainerProperty: FindContainerProperty(type),
-                JsonPath: "$." + member.Name);
+                ContainerColumnName: container,
+                JsonPath: "$." + (scalar.GetJsonPropertyName() ?? member.Name));
         }
 
         if (type is IComplexType complex && complex.FindComplexProperty(member) is { } complexProperty)
@@ -118,10 +127,15 @@ internal static class EntityMemberResolver
 
     private static MemberResolution ContainerHop(ITypeBase target, string memberName)
     {
-        if (IsJsonContainer(target))
+        if (GetContainerName(target) is { } container)
         {
-            // JSON-mapped container: record the path prefix; hops below resolve as JsonScalar terminals.
-            return new MemberResolution(MemberResolutionKind.ComplexMember, NextType: target, JsonPath: memberName);
+            // JSON-mapped container: carry the container column on the hop; hops below
+            // resolve as JsonScalar terminals with container-relative paths.
+            return new MemberResolution(
+                MemberResolutionKind.ComplexMember,
+                NextType: target,
+                JsonPath: memberName,
+                ContainerColumnName: container);
         }
 
         return new MemberResolution(MemberResolutionKind.ComplexMember, NextType: target);
@@ -163,12 +177,16 @@ internal static class EntityMemberResolver
     /// <summary>
     /// Walks a chain hop by hop. Terminal ScalarColumn requires the walk to have consumed every
     /// link; intermediate ScalarColumn or any navigation ends the walk so callers can throw with
-    /// their own (existing) messages.
+    /// their own (existing) messages. A JsonScalar terminal returns a container-relative path
+    /// ("$.City") plus the container column name — the container itself is emitted separately,
+    /// mirroring EF's path functions (JSON_VALUE([Contact], '$.City')).
     /// </summary>
     public static MemberResolution ResolveChain(ITypeBase root, IReadOnlyList<MemberInfo> chain)
     {
         var current = root;
-        var jsonPrefix = (string?)null;
+        var jsonPrefix = (string?)null;               // path segments nested inside the JSON container
+        var containerMemberName = (string?)null;      // the container's own member name (whole-container terminal)
+
         for (var i = 0; i < chain.Count; i++)
         {
             var hop = current is IEntityType entityType
@@ -189,20 +207,31 @@ internal static class EntityMemberResolver
                         $"Property '{current.DisplayName()}.{chain[i + 1].Name}' is not part of the EF model and cannot be used in bulk operations.");
 
                 case MemberResolutionKind.JsonScalar:
-                    // Precompute the full path once, combining the container prefix with the terminal segment.
+                    // Terminal path is container-relative; only the segments between the
+                    // container and the terminal go into the path. The container column
+                    // travels in ContainerColumnName (emitted as the function's first argument).
                     var path = jsonPrefix is null ? hop.JsonPath! : jsonPrefix + "." + hop.JsonPath!.TrimStart('$', '.');
                     return hop with { JsonPath = "$." + path.TrimStart('$', '.') };
 
                 case MemberResolutionKind.ComplexMember:
-                    if (hop.JsonPath is { } prefix)
+                    if (hop.ContainerColumnName is not null && hop.JsonPath is { } containerName)
                     {
-                        jsonPrefix = jsonPrefix is null ? prefix : jsonPrefix + "." + prefix;
+                        // Entering the JSON container: its own name is the container COLUMN
+                        // (emitted separately), not a path segment.
+                        containerMemberName = containerName;
+                    }
+                    else if (containerMemberName is not null)
+                    {
+                        // A complex member nested inside the JSON container is a path segment.
+                        jsonPrefix = jsonPrefix is null ? chain[i].Name : jsonPrefix + "." + chain[i].Name;
                     }
 
                     if (i == chain.Count - 1)
                     {
                         // Whole container as terminal (legal only for JSON writes in a later task).
-                        return jsonPrefix is null ? hop : hop with { JsonPath = "$." + jsonPrefix };
+                        return containerMemberName is null
+                            ? hop
+                            : hop with { JsonPath = "$." + containerMemberName + (jsonPrefix is null ? "" : "." + jsonPrefix) };
                     }
 
                     current = hop.NextType!;
@@ -222,20 +251,12 @@ internal static class EntityMemberResolver
             ? entity.FindProperty(member) ?? entity.FindProperty(member.Name)
             : ((IComplexType)type).FindProperty(member) ?? ((IComplexType)type).FindProperty(member.Name);
 
-    private static bool IsJsonContainer(ITypeBase type)
-        => type.FindAnnotation(ContainerColumnNameAnnotation)?.Value is string containerName && containerName.Length > 0;
-
-    private static IProperty? FindContainerProperty(ITypeBase type)
-    {
-        if (type is not IEntityType entity || entity.FindAnnotation(ContainerColumnNameAnnotation)?.Value is not string containerName)
-        {
-            return null;
-        }
-
-        // The JSON container column is not always materialized as a CLR property on the owner;
-        // when it is (shadow or real), return it so later tasks can emit the column name directly.
-        return entity.FindProperty(containerName);
-    }
+    // Verified public API (Task 5 spike, EF 10.0.15 and 11.0.0):
+    // RelationalTypeExtensions.GetContainerColumnName(IReadOnlyTypeBase) reads the
+    // container mapping that ToJson() sets; it accepts complex types and entity types alike
+    // and returns null on non-container types. This replaces the previous raw-annotation probe.
+    private static string? GetContainerName(ITypeBase type)
+        => type.GetContainerColumnName() is { Length: > 0 } container ? container : null;
 
     private static bool SharesTableWith(IEntityType owned, IEntityType owner)
         => owned.GetTableName() is { } ownedTable && ownedTable == owner.GetTableName();

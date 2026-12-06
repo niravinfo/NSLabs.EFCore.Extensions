@@ -321,6 +321,7 @@ internal static class NpgsqlSqlGenerator
         // Same recursion semantics as the other providers' counting walks: navigation
         // subqueries contribute whatever their inner expression costs (0 today).
         SqlNavigationNode navigation => CountParameterNodes(navigation.Inner),
+        SqlJsonValueNode => 0,
         // Contract (fix round 1): every node type reachable from SET-RHS translation must
         // be enumerated above with the same recursion semantics as LargeListHelper.SlowCountNode,
         // so planning and emission can never silently agree to disagree. (SQL emission for

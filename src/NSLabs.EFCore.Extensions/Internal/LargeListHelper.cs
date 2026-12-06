@@ -103,6 +103,7 @@ internal static class LargeListHelper
         // subquery's params (if a later tier ever puts one inside nav.Inner) are counted,
         // never silently dropped as 0.
         SqlNavigationNode navigation => SlowCountNode(navigation.Inner),
+        SqlJsonValueNode => 0,
         // Contract (fix round 1): this walk is the slow-path twin of the providers'
         // CountDecidedNode walks and must enumerate every SqlNode subtype they do;
         // an unhandled type means chunk-boundary planning could disagree with

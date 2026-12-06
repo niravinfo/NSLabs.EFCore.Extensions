@@ -88,7 +88,12 @@ internal static class SetExpressionTranslator
             return TranslateNavigationTail(entityType, chain, navigationIndex, member);
         }
 
-        // JSON members and whole containers are later tiers; the message is the
+        if (resolution.Kind == MemberResolutionKind.JsonScalar)
+        {
+            return ToJsonValueNode(resolution);
+        }
+
+        // Whole JSON containers are the JSON-write tier; the message is the
         // pre-resolver diagnostic for nested member accesses, kept unchanged.
         throw new NotSupportedException(
             $"Member access '{member}' is not supported in computed SET expressions. Only direct entity property access (x.Prop), x.Prop.Length, and captured variables are supported.");
@@ -130,6 +135,9 @@ internal static class SetExpressionTranslator
 
         return -1;
     }
+
+    private static SqlJsonValueNode ToJsonValueNode(MemberResolution resolution)
+        => new(resolution.ContainerColumnName!, resolution.JsonPath!, resolution.ScalarProperty!);
 
     /// <summary>
     /// Resolves the tail of the chain (from the navigation hop at <paramref name="index"/> on)
@@ -183,8 +191,13 @@ internal static class SetExpressionTranslator
                 throw new NotSupportedException(
                     $"Member access '{member}' traverses a collection navigation and cannot be read in computed SET expressions. Only reference navigations (x.Related.Scalar) are supported.");
 
+            case MemberResolutionKind.JsonScalar:
+                // JSON scalar terminal inside a navigation tail: the value read composes
+                // inside the correlated subquery like any other terminal (nav + JSON).
+                return ToJsonValueNode(hop);
+
             default:
-                // JSON scalar terminal: later tier; keep the generic diagnostic.
+                // Whole JSON container terminal: JSON writes are a later tier; keep the generic diagnostic.
                 throw new NotSupportedException(
                     $"Member access '{member}' is not supported in computed SET expressions. Only direct entity property access (x.Prop), x.Prop.Length, and captured variables are supported.");
         }

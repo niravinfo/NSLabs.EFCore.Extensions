@@ -1,4 +1,5 @@
 using System.Text;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
 
 namespace NSLabs.EFCore.Extensions.Internal;
@@ -473,6 +474,7 @@ internal static class SqlServerSqlGenerator
         // Correlated subquery: join columns come from EF metadata, so it costs 0 parameters
         // (whatever its inner expression costs is recursed into).
         SqlNavigationNode navigation => CountDecidedNode(navigation.Inner, opOverBudget),
+        SqlJsonValueNode => 0,
         // Contract (fix round 1): every node type reachable from SET-RHS translation must be
         // enumerated above with the same recursion semantics LargeListHelper.SlowCountNode
         // uses, so planning and emission can never silently disagree. Unknown = loud failure.
@@ -647,6 +649,10 @@ internal static class SqlServerSqlGenerator
                     EmitNavigation(sql, navigation, entityType, alias);
                     break;
 
+                case SqlJsonValueNode json:
+                    EmitJsonScalar(sql, json, alias);
+                    break;
+
                 case SqlBinaryNode { Operator: SqlBinaryOperator.And or SqlBinaryOperator.Or } logical:
                     sql.Append('(');
                     Emit(sql, logical.Left, entityType, alias);
@@ -727,6 +733,53 @@ internal static class SqlServerSqlGenerator
             }
 
             sql.Append(')');
+        }
+
+        // JSON_VALUE path literal for a JSON-mapped member, e.g. JSON_VALUE([Contact], '$.City').
+        // EF parity, pinned by the Task 5 spike (EF 10.0.15 and 11.0.0 both emit exactly this
+        // on SQL Server): a typed (non-string) terminal reads via CAST(JSON_VALUE(...) AS {store
+        // type}) because JSON_VALUE returns nvarchar(4000); a string terminal is bare. The
+        // container column is never wrapped: JSON_VALUE over a NULL container is NULL, so no
+        // COALESCE is injected (the user composes one via ?? if they want it).
+        private void EmitJsonScalar(StringBuilder sql, SqlJsonValueNode node, string? alias)
+        {
+            var castType = node.ScalarProperty.ClrType == typeof(string)
+                ? null
+                : node.ScalarProperty.GetColumnType();
+
+            if (castType is not null)
+            {
+                sql.Append("CAST(");
+            }
+
+            sql.Append("JSON_VALUE(");
+            AppendAlias(sql, alias);
+            sql.Append(Quote(node.ContainerColumnName)).Append(", '");
+            AppendJsonPathLiteral(sql, node.JsonPath);
+            sql.Append("')");
+
+            if (castType is not null)
+            {
+                sql.Append(" AS ").Append(castType).Append(')');
+            }
+        }
+
+        // EF names are identifiers, so quotes cannot normally occur; the scan keeps the
+        // literal safe if a renamed JSON property ever contains one.
+        private static void AppendJsonPathLiteral(StringBuilder sql, string path)
+        {
+            for (var i = 0; i < path.Length; i++)
+            {
+                var c = path[i];
+                if (c == '\'')
+                {
+                    sql.Append("''");
+                }
+                else
+                {
+                    sql.Append(c);
+                }
+            }
         }
 
         public void EmitValue(StringBuilder sql, object? value)
