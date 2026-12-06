@@ -178,7 +178,15 @@ internal static class EntityMemberResolver
             switch (hop.Kind)
             {
                 case MemberResolutionKind.ScalarColumn:
-                    return hop;
+                    if (i == chain.Count - 1)
+                    {
+                        return hop;
+                    }
+
+                    // A scalar mid-chain cannot be traversed further; use the diagnostic the
+                    // unsupported-member path already produces for the offending member.
+                    throw new InvalidOperationException(
+                        $"Property '{current.DisplayName()}.{chain[i + 1].Name}' is not part of the EF model and cannot be used in bulk operations.");
 
                 case MemberResolutionKind.JsonScalar:
                     // Precompute the full path once, combining the container prefix with the terminal segment.

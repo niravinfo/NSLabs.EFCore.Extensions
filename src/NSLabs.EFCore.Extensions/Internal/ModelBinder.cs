@@ -112,7 +112,11 @@ internal static class ModelBinder
                 $"'{resolution.Navigation!.Name}' is a collection navigation",
             MemberResolutionKind.JsonScalar =>
                 $"'{resolution.JsonPath}' is a JSON-mapped member (JSON writes are not supported yet)",
-            _ => "it names a whole flattened container; set the terminal member instead, e.g. Set(x => x.Details.Street, value)"
+            MemberResolutionKind.ComplexMember when resolution.JsonPath is not null =>
+                $"'{resolution.JsonPath}' is a whole JSON-mapped container (JSON writes are not supported yet)",
+            MemberResolutionKind.ComplexMember =>
+                "it names a whole flattened container; set the terminal member instead, e.g. Set(x => x.Details.Street, value)",
+            _ => throw new InvalidOperationException($"Unexpected SET-target resolution kind {resolution.Kind}.")
         };
 
     private const string SetTargetHint = "SET targets must resolve to a column of the entity's own table.";

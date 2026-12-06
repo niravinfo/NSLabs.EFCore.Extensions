@@ -98,7 +98,7 @@ public class FlattenedNestedGoldenSqlTests
         var ex = Assert.Throws<NotSupportedException>(() => Harness.GenerateSingle(b => b
             .Update<Item>(op => op
                 .Where(x => x.Id == 1)
-                .Set(x => x.Order.OrderNo, "O-9"))));
+                .Set(x => x.Order!.OrderNo, "O-9"))));
 
         Assert.Contains("SET target", ex.Message);
 
