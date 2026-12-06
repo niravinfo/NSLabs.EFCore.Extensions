@@ -51,7 +51,7 @@ public class MixedAndEntityRowTests
 
         Assert.Equal(
             "DECLARE @rc0 int; " +
-            "UPDATE [Items] SET [Active] = @p0, [Key1] = @p1, [Key2] = @p2, [Key3] = @p3, [ParentId] = @p4, [Status] = @p5 WHERE [Id] = @p6; " +
+            "UPDATE [Items] SET [Active] = @p0, [Key1] = @p1, [Key2] = @p2, [Key3] = @p3, [OrderNo] = @p4, [ParentId] = @p5, [Status] = @p6 WHERE [Id] = @p7; " +
             "SET @rc0 = @@ROWCOUNT; " +
             "SELECT @rc0 AS Op0;",
             sql);
@@ -62,8 +62,9 @@ public class MixedAndEntityRowTests
         Assert.Equal(1, p["@p2"]);
         Assert.Equal(2, p["@p3"]);
         Assert.Null(p["@p4"]);
-        Assert.Equal(0, p["@p5"]);
-        Assert.Equal(5, p["@p6"]);
+        Assert.Null(p["@p5"]);
+        Assert.Equal(0, p["@p6"]);
+        Assert.Equal(5, p["@p7"]);
     }
 
     [Fact]
@@ -115,16 +116,16 @@ public class MixedAndEntityRowTests
 
         Assert.Equal(
             "DECLARE @rc0 int; " +
-            "UPDATE [Items] SET [Active] = @p0, [Key1] = @p1, [Key2] = @p2, [Key3] = @p3, [ParentId] = @p4, [Status] = @p5 " +
-            "WHERE ([Id] = @p6 AND (@p7 = [Key1] AND [Key2] = @p8)); " +
+            "UPDATE [Items] SET [Active] = @p0, [Key1] = @p1, [Key2] = @p2, [Key3] = @p3, [OrderNo] = @p4, [ParentId] = @p5, [Status] = @p6 " +
+            "WHERE ([Id] = @p7 AND (@p8 = [Key1] AND [Key2] = @p9)); " +
             "SET @rc0 = @@ROWCOUNT; " +
             "SELECT @rc0 AS Op0;",
             rightGroupedSql);
 
         var rightGrouped = Harness.Params(rightGroupedParameters);
-        Assert.Equal(5, rightGrouped["@p6"]);
-        Assert.Equal("a", rightGrouped["@p7"]);
-        Assert.Equal(1, rightGrouped["@p8"]);
+        Assert.Equal(5, rightGrouped["@p7"]);
+        Assert.Equal("a", rightGrouped["@p8"]);
+        Assert.Equal(1, rightGrouped["@p9"]);
 
         var (leftGroupedSql, _) = Harness.GenerateSingle(b => b.Update<Item>(
             [row],
@@ -132,8 +133,8 @@ public class MixedAndEntityRowTests
 
         Assert.Equal(
             "DECLARE @rc0 int; " +
-            "UPDATE [Items] SET [Active] = @p0, [Key1] = @p1, [Key2] = @p2, [Key3] = @p3, [ParentId] = @p4, [Status] = @p5 " +
-            "WHERE (([Id] = @p6 AND @p7 = [Key1]) AND [Key2] = @p8); " +
+            "UPDATE [Items] SET [Active] = @p0, [Key1] = @p1, [Key2] = @p2, [Key3] = @p3, [OrderNo] = @p4, [ParentId] = @p5, [Status] = @p6 " +
+            "WHERE (([Id] = @p7 AND @p8 = [Key1]) AND [Key2] = @p9); " +
             "SET @rc0 = @@ROWCOUNT; " +
             "SELECT @rc0 AS Op0;",
             leftGroupedSql);
@@ -160,14 +161,14 @@ public class MixedAndEntityRowTests
 
         Assert.Equal(
             "DECLARE @rc0 int; " +
-            "UPDATE [Items] SET [Active] = @p0, [Key1] = @p1, [Key2] = @p2, [Key3] = @p3, [ParentId] = @p4, [Status] = @p5 " +
-            "WHERE ([Id] = @p6 AND [ParentId] IS NULL); " +
+            "UPDATE [Items] SET [Active] = @p0, [Key1] = @p1, [Key2] = @p2, [Key3] = @p3, [OrderNo] = @p4, [ParentId] = @p5, [Status] = @p6 " +
+            "WHERE ([Id] = @p7 AND [ParentId] IS NULL); " +
             "SET @rc0 = @@ROWCOUNT; " +
             "SELECT @rc0 AS Op0;",
             sql);
-        Assert.Equal(7, parameters.Count);
-        Assert.Equal(5, Harness.Params(parameters)["@p6"]);
-        Assert.DoesNotContain(parameters, parameter => parameter.Name == "@p7");
+        Assert.Equal(8, parameters.Count);
+        Assert.Equal(5, Harness.Params(parameters)["@p7"]);
+        Assert.DoesNotContain(parameters, parameter => parameter.Name == "@p8");
     }
 
     [Fact]
@@ -191,15 +192,15 @@ public class MixedAndEntityRowTests
 
         Assert.Equal(
             "DECLARE @rc0 int; " +
-            "UPDATE [Items] SET [Active] = @p0, [Key1] = @p1, [Key2] = @p2, [Key3] = @p3, [ParentId] = @p4, [Status] = @p5 " +
-            "WHERE ([Id] = @p6 AND [Key2] > @p7); " +
+            "UPDATE [Items] SET [Active] = @p0, [Key1] = @p1, [Key2] = @p2, [Key3] = @p3, [OrderNo] = @p4, [ParentId] = @p5, [Status] = @p6 " +
+            "WHERE ([Id] = @p7 AND [Key2] > @p8); " +
             "SET @rc0 = @@ROWCOUNT; " +
             "SELECT @rc0 AS Op0;",
             sql);
 
         var p = Harness.Params(parameters);
-        Assert.Equal(5, p["@p6"]);
-        Assert.Equal(1, p["@p7"]);
+        Assert.Equal(5, p["@p7"]);
+        Assert.Equal(1, p["@p8"]);
     }
 
     [Fact]

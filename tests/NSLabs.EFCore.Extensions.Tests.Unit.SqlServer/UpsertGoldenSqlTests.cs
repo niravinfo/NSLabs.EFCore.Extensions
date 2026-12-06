@@ -59,14 +59,15 @@ public class UpsertGoldenSqlTests
             .Upsert<Order>(u => u
                 .Insert(new Order { OrderNo = "O-1", Amount = 12.5m, Status = OrderStatus.Shipped })));
 
-        Assert.Contains("AS [s] ([OrderNo], [Amount], [Status])", sql);
+        Assert.Contains("AS [s] ([OrderNo], [Amount], [ExplicitOrderItemId], [Status])", sql);
         Assert.Contains("ON [t].[OrderNo] = [s].[OrderNo]", sql);
         Assert.DoesNotContain("[Id]", sql);
 
         var p = Harness.Params(parameters);
         Assert.Equal("O-1", p["@p0"]);
         Assert.Equal(12.5m, p["@p1"]);
-        Assert.Equal(1, p["@p2"]);
+        Assert.Null(p["@p2"]);
+        Assert.Equal(1, p["@p3"]);
     }
 
     [Fact]
@@ -91,15 +92,15 @@ public class UpsertGoldenSqlTests
                 .Insert(new Item { Id = 42, Key1 = "k" })));
 
         Assert.Contains(
-            "USING (VALUES (@p0, @p1, @p2, @p3, @p4, @p5, @p6)) AS [s] ([Id], [Active], [Key1], [Key2], [Key3], [ParentId], [Status])",
+            "USING (VALUES (@p0, @p1, @p2, @p3, @p4, @p5, @p6, @p7)) AS [s] ([Id], [Active], [Key1], [Key2], [Key3], [OrderNo], [ParentId], [Status])",
             sql);
-        Assert.Contains("WHEN MATCHED THEN UPDATE SET [Key3] = @p7 WHEN NOT MATCHED", sql);
+        Assert.Contains("WHEN MATCHED THEN UPDATE SET [Key3] = @p8 WHEN NOT MATCHED", sql);
 
         var p = Harness.Params(parameters);
         Assert.Equal(42, p["@p0"]);
         Assert.Equal("k", p["@p2"]);
         Assert.Null(p["@p5"]);
-        Assert.Equal(9, p["@p7"]);
+        Assert.Equal(9, p["@p8"]);
     }
 
     [Fact]
