@@ -215,13 +215,22 @@ internal static class ModelBinder
     /// </summary>
     internal struct SetTargetTracker
     {
-        // Perf (gate-fix round): fields are lazily allocated so the success path of a
-        // Set/Update bind allocates nothing until a rule actually needs state; the
-        // diagnostic prefix string is likewise built only when a rule is violated.
-        // Per-operation costs are on the translate hot path of EVERY bulk operation.
+        // Perf (gate-fix round 2): the common bind (1-3 scalar Sets, no JSON) must allocate
+        // NOTHING here. Each of the four rule stores keeps its FIRST distinct item in an
+        // inline field; a HashSet is constructed only when a SECOND distinct item of that
+        // kind appears (falling back to the original set semantics for duplicates among
+        // those). Membership semantics are unchanged: reference equality for columns
+        // (HashSet<IProperty> default comparer), ordinal string equality for names/paths.
+        // The diagnostic prefix string is built only when a rule is violated.
+        private IProperty? _column0;
+        private IProperty? _column1;
+        private IProperty? _column2;
         private HashSet<IProperty>? _columns;
+        private (string Container, string Path)? _path0;
         private HashSet<(string Container, string Path)>? _paths;
+        private string? _containerWithPath0;
         private HashSet<string>? _containersWithPath;
+        private string? _wholeDocument0;
         private HashSet<string>? _wholeDocuments;
         private readonly BulkOperationKind _kind;
         private readonly int _operationIndex;
@@ -241,7 +250,7 @@ internal static class ModelBinder
             if (target.ContainerColumnName is null)
             {
                 var property = target.Property!;
-                if (!(_columns ??= new HashSet<IProperty>()).Add(property))
+                if (!AddColumn(property))
                 {
                     throw new InvalidOperationException(
                         $"{Prefix} assigns '{property.Name}' more than once; combine the calls into a single {verb}(...) per column.");
@@ -252,13 +261,12 @@ internal static class ModelBinder
 
             if (target.JsonPatchPath is null)
             {
-                if (_containersWithPath?.Contains(target.ContainerColumnName) == true)
+                if (ContainerHasPath(target.ContainerColumnName))
                 {
                     ThrowMixed(target.ContainerColumnName);
                 }
 
-                _wholeDocuments ??= new HashSet<string>(StringComparer.Ordinal);
-                if (!_wholeDocuments.Add(target.ContainerColumnName))
+                if (!AddWholeDocument(target.ContainerColumnName))
                 {
                     throw new InvalidOperationException(
                         $"{Prefix} assigns the whole JSON container '{target.ContainerColumnName}' more than once; " +
@@ -268,18 +276,102 @@ internal static class ModelBinder
                 return;
             }
 
-            if (_wholeDocuments?.Contains(target.ContainerColumnName) == true)
+            if (WholeDocumentSeen(target.ContainerColumnName))
             {
                 ThrowMixed(target.ContainerColumnName);
             }
 
-            (_containersWithPath ??= new HashSet<string>(StringComparer.Ordinal)).Add(target.ContainerColumnName);
-            if (!(_paths ??= new HashSet<(string Container, string Path)>()).Add((target.ContainerColumnName, target.JsonPatchPath)))
+            AddContainerWithPath(target.ContainerColumnName);
+            if (!AddPath((target.ContainerColumnName, target.JsonPatchPath)))
             {
                 throw new InvalidOperationException(
                     $"{Prefix} assigns JSON path '{target.JsonPatchPath}' on container '{target.ContainerColumnName}' more than once; " +
                     "combine the calls into a single Set(...) per path.");
             }
+        }
+
+        private bool WholeDocumentSeen(string container)
+            => _wholeDocument0 == container || _wholeDocuments?.Contains(container) == true;
+
+        private bool ContainerHasPath(string container)
+            => _containerWithPath0 == container || _containersWithPath?.Contains(container) == true;
+
+        private bool AddColumn(IProperty property)
+        {
+            if (ReferenceEquals(_column0, property) || ReferenceEquals(_column1, property)
+                || ReferenceEquals(_column2, property) || _columns?.Contains(property) == true)
+            {
+                return false;
+            }
+
+            if (_column0 is null)
+            {
+                _column0 = property;
+                return true;
+            }
+
+            if (_column1 is null)
+            {
+                _column1 = property;
+                return true;
+            }
+
+            if (_column2 is null)
+            {
+                _column2 = property;
+                return true;
+            }
+
+            (_columns ??= new HashSet<IProperty>()).Add(property);
+            return true;
+        }
+
+        private bool AddWholeDocument(string container)
+        {
+            if (WholeDocumentSeen(container))
+            {
+                return false;
+            }
+
+            if (_wholeDocument0 is null)
+            {
+                _wholeDocument0 = container;
+                return true;
+            }
+
+            (_wholeDocuments ??= new HashSet<string>(StringComparer.Ordinal)).Add(container);
+            return true;
+        }
+
+        private void AddContainerWithPath(string container)
+        {
+            if (_containerWithPath0 is null)
+            {
+                _containerWithPath0 = container;
+                return;
+            }
+
+            if (_containerWithPath0 != container)
+            {
+                (_containersWithPath ??= new HashSet<string>(StringComparer.Ordinal)).Add(container);
+            }
+        }
+
+        private bool AddPath((string Container, string Path) path)
+        {
+            if (_path0 == path || _paths?.Contains(path) == true)
+            {
+                return false;
+            }
+
+            if (_path0 is null)
+            {
+                _path0 = path;
+                return true;
+            }
+
+            (_paths ??= new HashSet<(string Container, string Path)>()).Add(path);
+            return true;
         }
 
         private void ThrowMixed(string container)
