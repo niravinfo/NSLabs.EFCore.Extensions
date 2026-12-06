@@ -61,7 +61,7 @@ public class NestedSqlGenerationBenchmarks : BenchmarkBase
         for (var i = 0; i < operationCount; i++)
         {
             var id = i;
-            batch.Update<BenchItem>(op => op
+            batch.Update<BenchNestedItem>(op => op
                 .Where(x => x.Id == id)
                 .Set(x => x.Key3, x => x.Details.Zone + id)
                 .Set(x => x.Details.Zone, id));
@@ -76,7 +76,7 @@ public class NestedSqlGenerationBenchmarks : BenchmarkBase
         for (var i = 0; i < operationCount; i++)
         {
             var id = i;
-            batch.Update<BenchItem>(op => op
+            batch.Update<BenchNestedItem>(op => op
                 .Where(x => x.Id == id)
                 .Set(x => x.Key3, x => (int)x.Order!.Amount + id));
         }
@@ -90,7 +90,7 @@ public class NestedSqlGenerationBenchmarks : BenchmarkBase
         for (var i = 0; i < operationCount; i++)
         {
             var id = i;
-            batch.Update<BenchItem>(op => op
+            batch.Update<BenchNestedItem>(op => op
                 .Where(x => x.Id == id)
                 .Set(x => x.Key1, x => x.Contact!.City ?? "city-" + id));
         }

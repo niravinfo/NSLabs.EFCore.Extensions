@@ -22,13 +22,13 @@ public class NestedSetExpressionBenchmarks : BenchmarkBase
     {
         _context = SqlServerGenerationHarness.CreateContext();
         // Warm the EF model and the per-hop resolver caches outside the measurement.
-        _ = new BulkBatch(_context).Update<BenchItem>(op => op
+        _ = new BulkBatch(_context).Update<BenchNestedItem>(op => op
             .Where(x => x.Id == 0)
             .Set(x => x.Key3, x => x.Details.Zone * 2));
-        _ = new BulkBatch(_context).Update<BenchItem>(op => op
+        _ = new BulkBatch(_context).Update<BenchNestedItem>(op => op
             .Where(x => x.Id == 0)
             .Set(x => x.Key3, x => (int)x.Order!.Amount));
-        _ = new BulkBatch(_context).Update<BenchItem>(op => op
+        _ = new BulkBatch(_context).Update<BenchNestedItem>(op => op
             .Where(x => x.Id == 0)
             .Set(x => x.Key1, x => x.Contact!.City ?? ""));
     }
@@ -43,7 +43,7 @@ public class NestedSetExpressionBenchmarks : BenchmarkBase
         var batch = new BulkBatch(_context);
         for (var i = 0; i < Operations; i++)
         {
-            batch.Update<BenchItem>(op => op
+            batch.Update<BenchNestedItem>(op => op
                 .Where(x => x.Id == i)
                 .Set(x => x.Key3, x => x.Details.Zone * 2));
         }
@@ -58,7 +58,7 @@ public class NestedSetExpressionBenchmarks : BenchmarkBase
         var batch = new BulkBatch(_context);
         for (var i = 0; i < Operations; i++)
         {
-            batch.Update<BenchItem>(op => op
+            batch.Update<BenchNestedItem>(op => op
                 .Where(x => x.Id == i)
                 .Set(x => x.Details.Zone, i));
         }
@@ -73,7 +73,7 @@ public class NestedSetExpressionBenchmarks : BenchmarkBase
         var batch = new BulkBatch(_context);
         for (var i = 0; i < Operations; i++)
         {
-            batch.Update<BenchItem>(op => op
+            batch.Update<BenchNestedItem>(op => op
                 .Where(x => x.Id == i)
                 .Set(x => x.Key3, x => (int)x.Order!.Amount));
         }
@@ -88,7 +88,7 @@ public class NestedSetExpressionBenchmarks : BenchmarkBase
         var batch = new BulkBatch(_context);
         for (var i = 0; i < Operations; i++)
         {
-            batch.Update<BenchItem>(op => op
+            batch.Update<BenchNestedItem>(op => op
                 .Where(x => x.Id == i)
                 .Set(x => x.Key1, x => x.Contact!.City ?? ""));
         }

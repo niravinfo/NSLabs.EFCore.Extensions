@@ -104,6 +104,14 @@ internal static class ModelBinder
             throw new NotSupportedException("Anonymous-type selectors are not valid here; use a single property selector like x => x.Prop.");
         }
 
+        // Perf (gate-fix round): single root member (x => x.Prop) is the overwhelmingly
+        // common SET target; resolve it with one cached hop and no chain list/walk.
+        if (body is MemberExpression { Expression: ParameterExpression } root
+            && ReferenceEquals(root.Expression, selector.Parameters[0]))
+        {
+            return ResolveSetTargetCore(selector, entityType, EntityMemberResolver.Resolve(entityType, root.Member), wholeHop: true);
+        }
+
         var chain = new List<System.Reflection.MemberInfo>(2);
         if (body is MemberExpression member
             && EntityMemberResolver.TryExtractMemberChain(body, selector.Parameters[0], chain))
@@ -117,7 +125,19 @@ internal static class ModelBinder
 
     private static SetTarget ResolveSetTarget(LambdaExpression selector, IEntityType entityType, List<System.Reflection.MemberInfo> chain)
     {
-        var resolution = EntityMemberResolver.ResolveChain(entityType, chain);
+        return ResolveSetTargetCore(selector, entityType, EntityMemberResolver.ResolveChain(entityType, chain), wholeHop: false);
+    }
+
+    private static SetTarget ResolveSetTargetCore(LambdaExpression selector, IEntityType entityType, MemberResolution resolution, bool wholeHop)
+    {
+        // Single-hop normalization mirroring ResolveChain's whole-container terminal handling:
+        // the container's own JsonPath segment is cleared so the switch below takes the
+        // whole-container branch, exactly as a one-element chain resolves.
+        if (wholeHop && resolution.Kind == MemberResolutionKind.ComplexMember && resolution.ContainerColumnName is not null)
+        {
+            resolution = resolution with { JsonPath = null };
+        }
+
         switch (resolution.Kind)
         {
             case MemberResolutionKind.ScalarColumn:
@@ -193,26 +213,38 @@ internal static class ModelBinder
     /// in one operation throws (either order); distinct paths on one container merge into one
     /// nested JSON_MODIFY chain at emission.
     /// </summary>
-    internal sealed class SetTargetTracker
+    internal struct SetTargetTracker
     {
-        private readonly string _prefix;
-        private readonly HashSet<IProperty> _columns = [];
-        private readonly HashSet<(string Container, string Path)> _paths = [];
-        private readonly HashSet<string> _containersWithPath = new(StringComparer.Ordinal);
-        private readonly HashSet<string> _wholeDocuments = new(StringComparer.Ordinal);
+        // Perf (gate-fix round): fields are lazily allocated so the success path of a
+        // Set/Update bind allocates nothing until a rule actually needs state; the
+        // diagnostic prefix string is likewise built only when a rule is violated.
+        // Per-operation costs are on the translate hot path of EVERY bulk operation.
+        private HashSet<IProperty>? _columns;
+        private HashSet<(string Container, string Path)>? _paths;
+        private HashSet<string>? _containersWithPath;
+        private HashSet<string>? _wholeDocuments;
+        private readonly BulkOperationKind _kind;
+        private readonly int _operationIndex;
+        private readonly IEntityType _entityType;
 
         public SetTargetTracker(BulkOperationKind kind, int operationIndex, IEntityType entityType)
-            => _prefix = $"{kind} operation #{operationIndex} on '{entityType.DisplayName()}'";
+        {
+            _kind = kind;
+            _operationIndex = operationIndex;
+            _entityType = entityType;
+        }
+
+        private string Prefix => $"{_kind} operation #{_operationIndex} on '{_entityType.DisplayName()}'";
 
         public void Add(in SetTarget target, string verb)
         {
             if (target.ContainerColumnName is null)
             {
                 var property = target.Property!;
-                if (!_columns.Add(property))
+                if (!(_columns ??= new HashSet<IProperty>()).Add(property))
                 {
                     throw new InvalidOperationException(
-                        $"{_prefix} assigns '{property.Name}' more than once; combine the calls into a single {verb}(...) per column.");
+                        $"{Prefix} assigns '{property.Name}' more than once; combine the calls into a single {verb}(...) per column.");
                 }
 
                 return;
@@ -220,38 +252,39 @@ internal static class ModelBinder
 
             if (target.JsonPatchPath is null)
             {
-                if (_containersWithPath.Contains(target.ContainerColumnName))
+                if (_containersWithPath?.Contains(target.ContainerColumnName) == true)
                 {
                     ThrowMixed(target.ContainerColumnName);
                 }
 
+                _wholeDocuments ??= new HashSet<string>(StringComparer.Ordinal);
                 if (!_wholeDocuments.Add(target.ContainerColumnName))
                 {
                     throw new InvalidOperationException(
-                        $"{_prefix} assigns the whole JSON container '{target.ContainerColumnName}' more than once; " +
+                        $"{Prefix} assigns the whole JSON container '{target.ContainerColumnName}' more than once; " +
                         "combine the calls into a single Set(...) per container.");
                 }
 
                 return;
             }
 
-            if (_wholeDocuments.Contains(target.ContainerColumnName))
+            if (_wholeDocuments?.Contains(target.ContainerColumnName) == true)
             {
                 ThrowMixed(target.ContainerColumnName);
             }
 
-            _containersWithPath.Add(target.ContainerColumnName);
-            if (!_paths.Add((target.ContainerColumnName, target.JsonPatchPath)))
+            (_containersWithPath ??= new HashSet<string>(StringComparer.Ordinal)).Add(target.ContainerColumnName);
+            if (!(_paths ??= new HashSet<(string Container, string Path)>()).Add((target.ContainerColumnName, target.JsonPatchPath)))
             {
                 throw new InvalidOperationException(
-                    $"{_prefix} assigns JSON path '{target.JsonPatchPath}' on container '{target.ContainerColumnName}' more than once; " +
+                    $"{Prefix} assigns JSON path '{target.JsonPatchPath}' on container '{target.ContainerColumnName}' more than once; " +
                     "combine the calls into a single Set(...) per path.");
             }
         }
 
         private void ThrowMixed(string container)
             => throw new InvalidOperationException(
-                $"{_prefix} cannot set both the whole JSON container '{container}' and a path inside it in the same operation.");
+                $"{Prefix} cannot set both the whole JSON container '{container}' and a path inside it in the same operation.");
     }
 
     public static object? ConvertToProvider(IProperty property, object? value)
