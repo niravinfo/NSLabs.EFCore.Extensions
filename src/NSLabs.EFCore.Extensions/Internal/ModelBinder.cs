@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Linq.Expressions;
+using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
@@ -19,6 +20,8 @@ internal static class ModelBinder
     private const string ColumnNameKey = ModelScopedCache.KeyPrefix + "ModelBinder:ColumnName";
 
     private const string GetterKey = ModelScopedCache.KeyPrefix + "ModelBinder:Getter";
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<PropertyInfo, Func<object, object?>> _memberGetterCache = new();
 
     private const string ConverterKey = ModelScopedCache.KeyPrefix + "ModelBinder:Converter";
 
@@ -362,6 +365,137 @@ internal static class ModelBinder
             var fieldAccess = Expression.Field(typedFieldInstance, fieldInfo);
             var fieldBoxed = Expression.Convert(fieldAccess, typeof(object));
             return Expression.Lambda<Func<object, object?>>(fieldBoxed, fieldParam).Compile();
+        });
+    }
+
+    /// <summary>
+    /// One flattened upsert INSERT-payload column: an <see cref="IProperty"/> mapped to the
+    /// INSERT target table via a complex property or a table-sharing owned navigation, plus
+    /// the resolved container-instance getter chain from the root entity instance to the
+    /// property's declaring container. Immutable pure data; getters are compiled once per
+    /// bind and the per-row path never touches metadata.
+    /// </summary>
+    internal sealed record FlattenedInsertColumn(
+        IProperty Property,
+        Func<object, object?> ContainerGetter,
+        MemberAccessor Accessor);
+
+    /// <summary>
+    /// Enumerates the flattened value columns an upsert INSERT payload must carry for models
+    /// with nested members: complex-type columns (e.g. Item.Details → Details_Street) and
+    /// table-splitting owned-entity columns (e.g. Customer.Profile → Profile_DisplayName),
+    /// in metadata declaration order. JSON-mapped containers (ToJson) are deliberately
+    /// EXCLUDED from insert payloads — inserting a serialized JSON document alongside the
+    /// plain row values is a documented structural gap; a fresh insert whose JSON-mapped
+    /// members are NOT NULL therefore surfaces the constraint error from the database
+    /// (design doc: the DB surfaces constraint errors, no client-side fallbacks).
+    /// </summary>
+    public static List<FlattenedInsertColumn> GetFlattenedInsertColumns(IEntityType entityType)
+    {
+        List<FlattenedInsertColumn>? result = null;
+        var visitedEntities = new HashSet<IEntityType>(ReferenceEqualityComparer.Instance) { entityType };
+        CollectFlattenedValueColumns(entityType, entityType, static instance => instance, visitedEntities, ref result);
+        return result ?? [];
+    }
+
+    private static void CollectFlattenedValueColumns(
+        IEntityType rootEntity,
+        ITypeBase containerType,
+        Func<object, object?> containerGetter,
+        HashSet<IEntityType> visitedEntities,
+        ref List<FlattenedInsertColumn>? result)
+    {
+        foreach (var complexProperty in containerType.GetComplexProperties())
+        {
+            // JSON-mapped container: excluded from INSERT payloads by design (see doc above).
+            if (EntityMemberResolver.GetContainerName(complexProperty.ComplexType) is not null)
+            {
+                continue;
+            }
+
+            var complexGetter = ChainGetter(containerGetter, complexProperty.PropertyInfo);
+            CollectFlattenedValueColumns(rootEntity, complexProperty.ComplexType, complexGetter, visitedEntities, ref result);
+
+            foreach (var property in complexProperty.ComplexType.GetProperties())
+            {
+                if (IsInsertBindable(property))
+                {
+                    (result ??= []).Add(new FlattenedInsertColumn(property, complexGetter, CreateMemberAccessor(property)));
+                }
+            }
+        }
+
+        if (containerType is not IEntityType entity)
+        {
+            return;
+        }
+
+        foreach (var navigation in entity.GetNavigations())
+        {
+            if (navigation.IsCollection || !navigation.ForeignKey.IsOwnership)
+            {
+                continue;
+            }
+
+            var target = navigation.TargetEntityType;
+            // Only table-sharing owned navigations (table splitting) flatten into the INSERT
+            // target; JSON-mapped owned containers are excluded, and the visited-entity set
+            // guards the recursive walk from bouncing back through inverse ownerships.
+            if (EntityMemberResolver.GetContainerName(target) is not null
+                || !EntityMemberResolver.SharesTableWith(target, rootEntity))
+            {
+                continue;
+            }
+
+            if (!visitedEntities.Add(target))
+            {
+                continue;
+            }
+
+            var ownedGetter = ChainGetter(containerGetter, navigation.PropertyInfo);
+            CollectFlattenedValueColumns(rootEntity, target, ownedGetter, visitedEntities, ref result);
+
+            foreach (var property in target.GetProperties())
+            {
+                if (IsInsertBindable(property))
+                {
+                    (result ??= []).Add(new FlattenedInsertColumn(property, ownedGetter, CreateMemberAccessor(property)));
+                }
+            }
+        }
+    }
+
+    private static Func<object, object?> ChainGetter(Func<object, object?> previous, MemberInfo? member)
+    {
+        if (member is null)
+        {
+            return previous;
+        }
+
+        var next = GetMemberGetter(member);
+        return instance =>
+        {
+            var container = previous(instance);
+            return container is null ? null : next(container);
+        };
+    }
+
+    private static Func<object, object?> GetMemberGetter(MemberInfo member)
+    {
+        if (member is not PropertyInfo propertyInfo || propertyInfo.DeclaringType is null)
+        {
+            throw new InvalidOperationException($"Member '{member.Name}' cannot be read from an entity instance.");
+        }
+
+        // CLR-metadata-keyed static cache (permitted by the caching policy: MemberInfo keys,
+        // no EF model objects captured — same lifetime class as ExpressionEvaluatorCache).
+        return _memberGetterCache.GetOrAdd(propertyInfo, static p =>
+        {
+            var instanceParam = Expression.Parameter(typeof(object), "container");
+            var typedInstance = Expression.Convert(instanceParam, p.DeclaringType!);
+            var propertyAccess = Expression.Property(typedInstance, p);
+            var boxed = Expression.Convert(propertyAccess, typeof(object));
+            return Expression.Lambda<Func<object, object?>>(boxed, instanceParam).Compile();
         });
     }
 

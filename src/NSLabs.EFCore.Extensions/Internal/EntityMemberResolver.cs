@@ -278,9 +278,9 @@ internal static class EntityMemberResolver
     // RelationalTypeExtensions.GetContainerColumnName(IReadOnlyTypeBase) reads the
     // container mapping that ToJson() sets; it accepts complex types and entity types alike
     // and returns null on non-container types. This replaces the previous raw-annotation probe.
-    private static string? GetContainerName(ITypeBase type)
+    internal static string? GetContainerName(ITypeBase type)
         => type.GetContainerColumnName() is { Length: > 0 } container ? container : null;
 
-    private static bool SharesTableWith(IEntityType owned, IEntityType owner)
+    internal static bool SharesTableWith(IEntityType owned, IEntityType owner)
         => owned.GetTableName() is { } ownedTable && ownedTable == owner.GetTableName();
 }

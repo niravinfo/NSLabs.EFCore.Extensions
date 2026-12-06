@@ -465,6 +465,17 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
         return operation;
     }
 
+    // F1: flattened (complex/owned) insert value. A null container instance binds NULL —
+    // deliberately no client-side fallback; a NOT NULL column then fails in the database.
+    private static object? ReadFlattened(
+        Func<object, object?> containerGetter,
+        ModelBinder.MemberAccessor accessor,
+        object instance)
+    {
+        var container = containerGetter(instance);
+        return container is null ? null : accessor.Convert(accessor.Read(container));
+    }
+
     private BoundOperation BindUpsert<TEntity>(UpsertOperationBuilder<TEntity> builder) where TEntity : class
     {
         var entityType = ModelBinder.ResolveEntityType<TEntity>(_context.Model);
@@ -503,6 +514,21 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
             }
 
             insertColumns.Add(property);
+        }
+
+        // F1 fix: models with flattened members (complex properties like Item.Details,
+        // table-splitting owned navigations like Customer.Profile) carry their value
+        // columns in the INSERT payload too — otherwise NOT NULL flattened columns abort
+        // even matching upserts (SQLite evaluates INSERT constraints before the conflict
+        // action). JSON-mapped containers stay excluded by design (see GetFlattenedInsertColumns).
+        var flattenedInsertColumns = ModelBinder.GetFlattenedInsertColumns(entityType);
+        for (var i = 0; i < flattenedInsertColumns.Count; i++)
+        {
+            var column = flattenedInsertColumns[i];
+            if (insertColumnsSet.Add(column.Property))
+            {
+                insertColumns.Add(column.Property);
+            }
         }
 
         if (discriminator is not null && insertColumnsSet.Add(discriminator))
@@ -634,32 +660,51 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
         // column (e.g. a shadow property other than the discriminator) fails at bind time
         // even for zero-row batches instead of on the first row — an intentional and
         // design-aligned error-timing change (resolution once per operation).
-        var insertAccessors = insertColumns
-            .Select(p => (Property: p, Accessor: ReferenceEquals(p, discriminator) ? null : ModelBinder.CreateMemberAccessor(p)))
-            .ToArray();
+        // One per-column value reader per batch: root columns read straight from the row;
+        // flattened columns resolve their container instance first (a null container —
+        // e.g. an unset optional owned navigation — binds NULL, and any resulting NOT NULL
+        // violation surfaces from the database by design); the discriminator column (a
+        // shadow property, null accessor) writes the fixed already-converted value.
+        var flattenedByProperty = new Dictionary<IProperty, ModelBinder.FlattenedInsertColumn>(ReferenceEqualityComparer.Instance);
+        for (var i = 0; i < flattenedInsertColumns.Count; i++)
+        {
+            flattenedByProperty[flattenedInsertColumns[i].Property] = flattenedInsertColumns[i];
+        }
+
+        var insertReaders = new (IProperty Property, Func<object, object?>? ReadValue)[insertColumns.Count];
         object? discriminatorResolvedValue = discriminator is null ? null : ModelBinder.ConvertToProvider(discriminator, discriminatorValue);
+        for (var i = 0; i < insertColumns.Count; i++)
+        {
+            var property = insertColumns[i];
+            if (ReferenceEquals(property, discriminator))
+            {
+                insertReaders[i] = (property, null);
+            }
+            else if (flattenedByProperty.TryGetValue(property, out var flattened))
+            {
+                var containerGetter = flattened.ContainerGetter;
+                var accessor = flattened.Accessor;
+                insertReaders[i] = (property, instance => ReadFlattened(containerGetter, accessor, instance));
+            }
+            else
+            {
+                var accessor = ModelBinder.CreateMemberAccessor(property);
+                insertReaders[i] = (property, instance => accessor.Convert(accessor.Read(instance)));
+            }
+        }
 
         foreach (var row in builder.Rows)
         {
             var insertValues = new List<BoundAssignment>(insertColumns.Count);
-            foreach (var (property, accessor) in insertAccessors)
+            var instance = row!;
+            foreach (var (property, readValue) in insertReaders)
             {
-                // A null accessor marks the discriminator column (a shadow property):
+                // A null reader marks the discriminator column (a shadow property):
                 // its value is the fixed, already-converted discriminator value.
-                if (accessor is null)
-                {
-                    insertValues.Add(new BoundAssignment
-                    {
-                        Property = property,
-                        Value = discriminatorResolvedValue
-                    });
-                    continue;
-                }
-
                 insertValues.Add(new BoundAssignment
                 {
                     Property = property,
-                    Value = accessor.Convert(accessor.Read(row!))
+                    Value = readValue is null ? discriminatorResolvedValue : readValue(instance)
                 });
             }
 
