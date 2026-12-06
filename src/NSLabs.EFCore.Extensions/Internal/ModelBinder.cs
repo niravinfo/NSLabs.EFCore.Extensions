@@ -71,19 +71,51 @@ internal static class ModelBinder
     {
         var body = UnwrapConvert(selector.Body);
 
-        if (body is MemberExpression { Expression: ParameterExpression } member)
-        {
-            return ResolvePropertyOrThrow(member, entityType);
-        }
-
+        // Anonymous-type check first: its selector shape is also a chain-less member expression,
+        // but x => new { ... } must keep the dedicated diagnostic.
         if (body is NewExpression newExpression && newExpression.Members is not null)
         {
             throw new NotSupportedException("Anonymous-type selectors are not valid here; use a single property selector like x => x.Prop.");
         }
 
+        var chain = new List<System.Reflection.MemberInfo>(2);
+        if (body is MemberExpression member
+            && EntityMemberResolver.TryExtractMemberChain(body, selector.Parameters[0], chain))
+        {
+            return ResolveSetTargetSelector(selector, entityType, chain);
+        }
+
         throw new NotSupportedException(
             $"Selector '{selector}' is not supported. Only direct member selectors like x => x.Prop are supported.");
     }
+
+    private static IProperty ResolveSetTargetSelector(LambdaExpression selector, IEntityType entityType, List<System.Reflection.MemberInfo> chain)
+    {
+        var resolution = EntityMemberResolver.ResolveChain(entityType, chain);
+        if (resolution.Kind == MemberResolutionKind.ScalarColumn)
+        {
+            // Root property or flattened nested member: identical BoundAssignment as a root property.
+            return resolution.ScalarProperty!;
+        }
+
+        throw new NotSupportedException(
+            $"Selector '{selector}' is not supported as a SET target: {DescribeSetTargetFailure(resolution)}. " +
+            SetTargetHint);
+    }
+
+    private static string DescribeSetTargetFailure(MemberResolution resolution)
+        => resolution.Kind switch
+        {
+            MemberResolutionKind.ReferenceNavigation =>
+                $"navigation '{resolution.Navigation!.Name}' targets another table",
+            MemberResolutionKind.CollectionNavigation =>
+                $"'{resolution.Navigation!.Name}' is a collection navigation",
+            MemberResolutionKind.JsonScalar =>
+                $"'{resolution.JsonPath}' is a JSON-mapped member (JSON writes are not supported yet)",
+            _ => "it names a whole flattened container; set the terminal member instead, e.g. Set(x => x.Details.Street, value)"
+        };
+
+    private const string SetTargetHint = "SET targets must resolve to a column of the entity's own table.";
 
     public static object? ConvertToProvider(IProperty property, object? value)
     {
@@ -213,12 +245,6 @@ internal static class ModelBinder
         => !property.IsShadowProperty()
            && property.PropertyInfo is not null
            && property.ValueGenerated == ValueGenerated.Never;
-
-    private static IProperty ResolvePropertyOrThrow(MemberExpression member, IEntityType entityType)
-        => entityType.FindProperty(member.Member)
-           ?? entityType.FindProperty(member.Member.Name)
-           ?? throw new InvalidOperationException(
-               $"Property '{entityType.DisplayName()}.{member.Member.Name}' is not part of the EF model and cannot be used in bulk operations.");
 
     private static Expression UnwrapConvert(Expression expression)
     {

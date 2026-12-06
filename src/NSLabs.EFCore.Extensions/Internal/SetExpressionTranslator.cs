@@ -47,6 +47,18 @@ internal static class SetExpressionTranslator
             }
         }
 
+        // Nested member chains rooted at the entity parameter (x.Details.Zone, x.Profile.DisplayName).
+        // Captured-variable closures also take this branch but fail TryExtractMemberChain, which
+        // requires the chain to terminate in the lambda parameter itself.
+        if (ReferencesEntity(member.Expression, entityParameter))
+        {
+            var chain = new List<System.Reflection.MemberInfo>(2);
+            if (EntityMemberResolver.TryExtractMemberChain(member, entityParameter, chain))
+            {
+                return TranslateNestedMember(member, entityType, chain);
+            }
+        }
+
         // Captured closure or static member without entity reference -> parameter
         if (!ReferencesEntity(member, entityParameter))
         {
@@ -54,6 +66,20 @@ internal static class SetExpressionTranslator
             return new SqlParameterNode(value);
         }
 
+        throw new NotSupportedException(
+            $"Member access '{member}' is not supported in computed SET expressions. Only direct entity property access (x.Prop), x.Prop.Length, and captured variables are supported.");
+    }
+
+    private static SqlNode TranslateNestedMember(MemberExpression member, IEntityType entityType, List<System.Reflection.MemberInfo> chain)
+    {
+        var resolution = EntityMemberResolver.ResolveChain(entityType, chain);
+        if (resolution.Kind == MemberResolutionKind.ScalarColumn)
+        {
+            return new SqlColumnNode(resolution.ScalarProperty!);
+        }
+
+        // Reference/Collection navigation and JSON members are later tiers; the message is the
+        // pre-resolver diagnostic for nested member accesses, kept unchanged.
         throw new NotSupportedException(
             $"Member access '{member}' is not supported in computed SET expressions. Only direct entity property access (x.Prop), x.Prop.Length, and captured variables are supported.");
     }
@@ -374,10 +400,13 @@ internal static class SetExpressionTranslator
     }
 
     private static IProperty ResolveProperty(MemberExpression member, IEntityType entityType)
-        => entityType.FindProperty(member.Member)
-           ?? entityType.FindProperty(member.Member.Name)
-           ?? throw new InvalidOperationException(
-               $"Property '{entityType.DisplayName()}.{member.Member.Name}' is not part of the EF model and cannot be used in bulk operations.");
+    {
+        var resolution = EntityMemberResolver.Resolve(entityType, member.Member);
+        return resolution.Kind == MemberResolutionKind.ScalarColumn
+            ? resolution.ScalarProperty!
+            : throw new InvalidOperationException(
+                $"Property '{entityType.DisplayName()}.{member.Member.Name}' is not part of the EF model and cannot be used in bulk operations.");
+    }
 
     private static object? Evaluate(Expression expression)
         => ExpressionEvaluatorCache.Evaluate(expression);

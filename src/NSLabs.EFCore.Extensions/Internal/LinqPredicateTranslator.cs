@@ -132,12 +132,43 @@ internal static class LinqPredicateTranslator
             return new SqlColumnNode(property);
         }
 
+        // Nested member chains rooted at the entity parameter (x.Details.City, x.Profile.DisplayName):
+        // flattened complex/owned members resolve to ordinary same-table columns. Chains rooted
+        // anywhere else (captured closures -> the Evaluate branch below) are unaffected.
+        if (ReferencesEntity(member.Expression, entityParameter))
+        {
+            var chain = new List<System.Reflection.MemberInfo>(2);
+            if (EntityMemberResolver.TryExtractMemberChain(member, entityParameter, chain))
+            {
+                return TranslateNestedMember(member, entityType, chain);
+            }
+        }
+
         if (member.Expression is ConstantExpression or MemberExpression or UnaryExpression)
         {
             return new SqlParameterNode(Evaluate(member));
         }
 
         throw new NotSupportedException($"Member access on '{member.Expression?.NodeType}' is not supported in predicates.");
+    }
+
+    private static SqlNode TranslateNestedMember(MemberExpression member, IEntityType entityType, List<System.Reflection.MemberInfo> chain)
+    {
+        var resolution = EntityMemberResolver.ResolveChain(entityType, chain);
+        if (resolution.Kind == MemberResolutionKind.ScalarColumn)
+        {
+            return new SqlColumnNode(resolution.ScalarProperty!);
+        }
+
+        // Navigations and JSON members are later tiers. Navigations keep the pre-resolver
+        // diagnostic that a direct navigation member already throws today.
+        if (resolution.Kind is MemberResolutionKind.ReferenceNavigation or MemberResolutionKind.CollectionNavigation)
+        {
+            throw new InvalidOperationException(
+                $"Property '{entityType.DisplayName()}.{chain[0].Name}' is not part of the EF model and cannot be used in bulk operations.");
+        }
+
+        throw new NotSupportedException($"JSON member access '{member}' is not supported in predicates yet.");
     }
 
     private static SqlNode TranslateMethodCall(MethodCallExpression call, IEntityType entityType, ParameterExpression entityParameter)
@@ -400,10 +431,13 @@ internal static class LinqPredicateTranslator
     }
 
     private static IProperty ResolveProperty(MemberExpression member, IEntityType entityType)
-        => entityType.FindProperty(member.Member)
-           ?? entityType.FindProperty(member.Member.Name)
-           ?? throw new InvalidOperationException(
-               $"Property '{entityType.DisplayName()}.{member.Member.Name}' is not part of the EF model and cannot be used in bulk operations.");
+    {
+        var resolution = EntityMemberResolver.Resolve(entityType, member.Member);
+        return resolution.Kind == MemberResolutionKind.ScalarColumn
+            ? resolution.ScalarProperty!
+            : throw new InvalidOperationException(
+                $"Property '{entityType.DisplayName()}.{member.Member.Name}' is not part of the EF model and cannot be used in bulk operations.");
+    }
 
     private static object? Evaluate(Expression expression)
         => ExpressionEvaluatorCache.Evaluate(expression);
