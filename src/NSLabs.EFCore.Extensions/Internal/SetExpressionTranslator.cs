@@ -384,6 +384,13 @@ internal static class SetExpressionTranslator
                 return new SqlNullCheckNode(lc.Property, isNotNull: isNotEqual);
             if (rightNode is SqlColumnNode rc && leftNode is SqlParameterNode lp && lp.Value is null)
                 return new SqlNullCheckNode(rc.Property, isNotNull: isNotEqual);
+            // JSON reads: same SQL three-valued-logic hazard as the predicate
+            // translator's == null handling; comparisons against null must become
+            // IS [NOT] NULL, never a bare = @null RHS (review fix round 1).
+            if (leftNode is SqlJsonValueNode jsonL && rightNode is SqlParameterNode rj && rj.Value is null)
+                return SqlNullCheckNode.Json(jsonL, isNotNull: isNotEqual);
+            if (rightNode is SqlJsonValueNode jsonR && leftNode is SqlParameterNode lj && lj.Value is null)
+                return SqlNullCheckNode.Json(jsonR, isNotNull: isNotEqual);
             
             // Value converter handling for Equal/NotEqual
             if (leftNode is SqlColumnNode leftCol && leftCol.ConvertedInTree && rightNode is SqlParameterNode rightParam && rightParam.Value is not null

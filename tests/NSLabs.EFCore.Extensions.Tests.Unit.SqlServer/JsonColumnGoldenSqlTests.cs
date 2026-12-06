@@ -112,6 +112,87 @@ public class JsonColumnGoldenSqlTests
             "SET @rc0 = @@ROWCOUNT; " +
             "SELECT @rc0 AS Op0;",
             sql);
-        Assert.Equal(1, sql.Split("COALESCE", StringSplitOptions.RemoveEmptyEntries).Length - 1);
+        Assert.DoesNotContain("ISNULL", sql);
+    }
+    // Review fix round 1, Important 1: SQL three-valued logic -- a bare
+    // JSON_VALUE(...) = @null comparison is UNKNOWN for every row and matches
+    // nothing; EF translates == null over a JSON read to IS NULL.
+    [Fact]
+    public void Json_null_equality_in_Where_is_IS_NULL()
+    {
+        var (sql, parameters) = Harness.GenerateSingle(b => b
+            .Update<Customer>(op => op
+                .Where(x => x.Contact.City == null)
+                .Set(x => x.Name, "a")));
+
+        Assert.Equal(
+            "DECLARE @rc0 int; " +
+            "UPDATE [Customers] SET [Name] = @p0 " +
+            "WHERE JSON_VALUE([Contact], '$.City') IS NULL; " +
+            "SET @rc0 = @@ROWCOUNT; " +
+            "SELECT @rc0 AS Op0;",
+            sql);
+        Assert.Single(parameters);
+    }
+
+    [Fact]
+    public void Json_notnull_equality_in_Where_is_IS_NOT_NULL()
+    {
+        var (sql, _) = Harness.GenerateSingle(b => b
+            .Update<Customer>(op => op
+                .Where(x => x.Contact.City != null)
+                .Set(x => x.Name, "a")));
+
+        Assert.Equal(
+            "DECLARE @rc0 int; " +
+            "UPDATE [Customers] SET [Name] = @p0 " +
+            "WHERE JSON_VALUE([Contact], '$.City') IS NOT NULL; " +
+            "SET @rc0 = @@ROWCOUNT; " +
+            "SELECT @rc0 AS Op0;",
+            sql);
+    }
+
+    [Fact]
+    public void Json_null_comparison_in_SET_rhs_is_IS_NULL_test()
+    {
+        var (sql, parameters) = Harness.GenerateSingle(b => b
+            .Update<Customer>(op => op
+                .Where(x => x.Id == 1)
+                .Set(x => x.Name, x => x.Contact.City == null ? "yes" : "no")));
+
+        Assert.Equal(
+            "DECLARE @rc0 int; " +
+            "UPDATE [Customers] SET [Name] = CASE WHEN JSON_VALUE([Contact], '$.City') IS NULL THEN @p0 ELSE @p1 END " +
+            "WHERE [Id] = @p2; " +
+            "SET @rc0 = @@ROWCOUNT; " +
+            "SELECT @rc0 AS Op0;",
+            sql);
+        var p = Harness.Params(parameters);
+        Assert.Equal("yes", p["@p0"]);
+        Assert.Equal("no", p["@p1"]);
+        Assert.Equal(1, p["@p2"]);
+    }
+
+    // Review fix round 1, Important 2: a JSON scalar is terminal; a member hanging
+    // off it must not silently truncate the chain.
+    [Fact]
+    public void Json_scalar_followed_by_member_throws()
+    {
+        var ex = Record.Exception(() => Harness.GenerateSingle(b => b
+            .Update<Customer>(op => op
+                .Where(x => x.Contact.City.Length == 3)
+                .Set(x => x.Name, "a"))));
+
+        Assert.IsType<InvalidOperationException>(ex);
+        Assert.Contains("is not part of the EF model", ex.Message);
+        Assert.Contains("Length", ex.Message);
+
+        var longChain = Record.Exception(() => Harness.GenerateSingle(b => b
+            .Update<Customer>(op => op
+                .Where(x => x.Contact.City.Length > 3 && x.Id == 1)
+                .Set(x => x.Name, "a"))));
+
+        Assert.IsType<InvalidOperationException>(longChain);
+        Assert.Contains("is not part of the EF model", longChain.Message);
     }
 }

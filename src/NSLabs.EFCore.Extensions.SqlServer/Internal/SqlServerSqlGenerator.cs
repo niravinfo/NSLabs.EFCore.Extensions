@@ -597,6 +597,13 @@ internal static class SqlServerSqlGenerator
                     EmitValue(sql, parameter.Value);
                     break;
 
+                case SqlNullCheckNode { JsonValue: { } jsonNull } nullCheck:
+                    // IS [NOT] NULL over a JSON read (review fix round 1): the null test
+                    // applies to the read expression, not to a column.
+                    EmitJsonScalar(sql, jsonNull, alias);
+                    sql.Append(nullCheck.IsNotNull ? " IS NOT NULL" : " IS NULL");
+                    break;
+
                 case SqlNullCheckNode nullCheck:
                     AppendAlias(sql, alias);
                     sql.Append(Quote(ModelBinder.GetColumnName(nullCheck.Property, entityType)))

@@ -207,11 +207,23 @@ internal static class EntityMemberResolver
                         $"Property '{current.DisplayName()}.{chain[i + 1].Name}' is not part of the EF model and cannot be used in bulk operations.");
 
                 case MemberResolutionKind.JsonScalar:
+                    if (i != chain.Count - 1)
+                    {
+                        // A JSON scalar is terminal: further members (e.g. x.Contact.City.Length)
+                        // would silently truncate the chain; use the same diagnostic the
+                        // mid-chain scalar guard uses for the offending member (review fix round 1).
+                        throw new InvalidOperationException(
+                            $"Property '{current.DisplayName()}.{chain[i + 1].Name}' is not part of the EF model and cannot be used in bulk operations.");
+                    }
+
                     // Terminal path is container-relative; only the segments between the
                     // container and the terminal go into the path. The container column
                     // travels in ContainerColumnName (emitted as the function's first argument).
-                    var path = jsonPrefix is null ? hop.JsonPath! : jsonPrefix + "." + hop.JsonPath!.TrimStart('$', '.');
-                    return hop with { JsonPath = "$." + path.TrimStart('$', '.') };
+                    // hop.JsonPath is always anchored ("$.City"); jsonPrefix segments are plain names.
+                    var path = jsonPrefix is null
+                        ? hop.JsonPath!.Substring(2)
+                        : jsonPrefix + "." + hop.JsonPath!.Substring(2);
+                    return hop with { JsonPath = "$." + path };
 
                 case MemberResolutionKind.ComplexMember:
                     if (hop.ContainerColumnName is not null && hop.JsonPath is { } containerName)
@@ -222,8 +234,16 @@ internal static class EntityMemberResolver
                     }
                     else if (containerMemberName is not null)
                     {
-                        // A complex member nested inside the JSON container is a path segment.
-                        jsonPrefix = jsonPrefix is null ? chain[i].Name : jsonPrefix + "." + chain[i].Name;
+                        // A complex member nested inside the JSON container is a path
+                        // segment. Its JSON name comes from EF (GetJsonPropertyName()), the
+                        // CLR member name as fallback - the same rule the JsonScalar
+                        // terminal uses, so renamed nested members stay consistent
+                        // (review fix round 1).
+                        var nestedComplexProperty = current is IComplexType nestedComplex
+                            ? nestedComplex.FindComplexProperty(chain[i])
+                            : ((IEntityType)current).FindComplexProperty(chain[i]);
+                        var segment = nestedComplexProperty?.GetJsonPropertyName() ?? chain[i].Name;
+                        jsonPrefix = jsonPrefix is null ? segment : jsonPrefix + "." + segment;
                     }
 
                     if (i == chain.Count - 1)

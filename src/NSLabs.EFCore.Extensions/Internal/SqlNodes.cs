@@ -62,6 +62,18 @@ internal sealed class SqlNullCheckNode(IProperty property, bool isNotNull) : Sql
     public IProperty Property { get; } = property;
 
     public bool IsNotNull { get; } = isNotNull;
+
+    /// <summary>
+    /// When set, the IS [NOT] NULL applies to this JSON read expression (SQL JSON
+    /// semantics: a NULL container or a path miss both read NULL) instead of a
+    /// column; <see cref="Property"/> is then unused. Produced by the translators'
+    /// == null / != null handling over <see cref="SqlJsonValueNode"/> operands,
+    /// where EF's translation is IS [NOT] NULL, never a bare = NULL comparison.
+    /// </summary>
+    public SqlJsonValueNode? JsonValue { get; init; }
+
+    public static SqlNullCheckNode Json(SqlJsonValueNode json, bool isNotNull)
+        => new(null!, isNotNull) { JsonValue = json };
 }
 
 internal sealed class SqlUnaryNode(SqlUnaryOperator op, SqlNode inner) : SqlNode

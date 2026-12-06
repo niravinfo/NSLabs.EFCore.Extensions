@@ -403,6 +403,11 @@ internal static class NpgsqlSqlGenerator
                     EmitValue(sql, parameter.Value);
                     break;
 
+                case SqlNullCheckNode { JsonValue: not null }:
+                    // JSON column reads are the SQL Server tier (Task 5); fail loudly here
+                    // until the Npgsql mirror lands instead of dereferencing an absent column.
+                    throw new NotSupportedException($"JSON reads are not supported on this provider yet.");
+
                 case SqlNullCheckNode nullCheck:
                     AppendColumn(sql, nullCheck.Property, entityType, qualifyTarget);
                     sql.Append(nullCheck.IsNotNull ? " IS NOT NULL" : " IS NULL");

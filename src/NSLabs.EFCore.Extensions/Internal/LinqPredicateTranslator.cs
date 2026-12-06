@@ -86,6 +86,20 @@ internal static class LinqPredicateTranslator
                         right);
                 }
 
+                // JSON reads compare against SQL's three-valued logic: a bare
+                // JSON_VALUE(...) = @null is UNKNOWN for every row and matches nothing,
+                // while C#/EF semantics expect NULL (a path miss or a NULL container) to
+                // satisfy == null (review fix round 1).
+                if (left is SqlJsonValueNode jsonLeft && right is SqlParameterNode jsonRightParam && jsonRightParam.Value is null)
+                {
+                    return SqlNullCheckNode.Json(jsonLeft, isNotNull: isNotEqual);
+                }
+
+                if (right is SqlJsonValueNode jsonRight && left is SqlParameterNode jsonLeftParam && jsonLeftParam.Value is null)
+                {
+                    return SqlNullCheckNode.Json(jsonRight, isNotNull: isNotEqual);
+                }
+
                 return new SqlBinaryNode(ToOperator(node.NodeType), left, right);
 
             case ExpressionType.LessThan:
