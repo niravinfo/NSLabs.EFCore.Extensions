@@ -1,0 +1,218 @@
+using NSLabs.EFCore.Extensions.Internal;
+
+namespace NSLabs.EFCore.Extensions.Tests.Unit.Npgsql;
+
+// Task 8 mirror of the SqlServer/Sqlite ComputedSetNavigationGoldenSqlTests: FK reference
+// navigations in computed SET RHS, emitted as ANSI correlated scalar subqueries with
+// PostgreSQL quoting. PG has no MERGE target alias: the matched-update path qualifies target
+// columns as the quoted table name ("Table"."Col" per this generator's DO UPDATE convention),
+// while plain UPDATE correlates to the bare quoted target table.
+public class ComputedSetNavigationGoldenSqlTests
+{
+    private const string ItemOrderAmountSubquery =
+        "(SELECT \"n0\".\"Amount\" FROM \"Orders\" AS \"n0\" WHERE \"n0\".\"OrderNo\" = \"Items\".\"OrderNo\")";
+
+    [Fact]
+    public void Single_hop_reference_navigation_reads_related_scalar()
+    {
+        var (sql, parameters) = NpgsqlHarness.GenerateSingle(b => b
+            .Update<Item>(op => op
+                .Where(x => x.Id == 1)
+                .Set(x => x.Key3, x => (int)x.Order.Amount)));
+
+        Assert.Equal(
+            "UPDATE \"Items\" SET \"Key3\" = " + ItemOrderAmountSubquery + " " +
+            "WHERE \"Id\" = @p0;",
+            sql);
+
+        // The navigation itself contributes 0 parameters; the only param is the Where.
+        var p0 = Assert.Single(parameters);
+        Assert.Equal("@p0", p0.Name);
+        Assert.Equal(1, p0.Value);
+    }
+
+    [Fact]
+    public void Nav_set_contributes_no_params_and_shares_counter_with_constant_set()
+    {
+        var (sql, parameters) = NpgsqlHarness.GenerateSingle(b => b
+            .Update<Item>(op => op
+                .Where(x => x.Id == 1)
+                .Set(x => x.Key3, x => (int)x.Order.Amount)
+                .Set(x => x.Key2, 7)));
+
+        Assert.Equal(
+            "UPDATE \"Items\" SET \"Key3\" = " + ItemOrderAmountSubquery + ", \"Key2\" = @p0 " +
+            "WHERE \"Id\" = @p1;",
+            sql);
+
+        var p = NpgsqlHarness.Params(parameters);
+        Assert.Equal(7, p["@p0"]);
+        Assert.Equal(1, p["@p1"]);
+    }
+
+    [Fact]
+    public void Fk_on_related_table_flips_join_sides()
+    {
+        var (sql, _) = NpgsqlHarness.GenerateSingle(b => b
+            .Update<Item>(op => op
+                .Where(x => x.Id == 1)
+                .Set(x => x.Key3, x => (int)x.ExplicitOrder.Status + 1)));
+
+        // FK declared on Order (related side): inner col = "ExplicitOrderItemId" (on "Orders"),
+        // outer col = "Id" (on "Items").
+        Assert.Contains(
+            "SET \"Key3\" = ((SELECT \"n0\".\"Status\" FROM \"Orders\" AS \"n0\" " +
+            "WHERE \"n0\".\"ExplicitOrderItemId\" = \"Items\".\"Id\") + @p0)",
+            sql);
+    }
+
+    [Fact]
+    public void Upsert_matched_update_correlates_to_target_table_name()
+    {
+        var (sql, parameters) = NpgsqlHarness.GenerateSingle(b => b
+            .Upsert<Item>(u => u
+                .MatchOn(x => x.Id)
+                .Update(x => x.Key3, x => (int)x.Order.Amount)
+                .Insert(new Item { Id = 42, Key1 = "k" })));
+
+        // PG DO UPDATE matches this generator's convention of qualifying target columns as
+        // the quoted table name ("Table"."Col"), so the correlated outer reference is
+        // "Items"."OrderNo" — not SQL Server's [t] alias, not SQLite's bare column.
+        Assert.Contains(
+            "ON CONFLICT (\"Id\") DO UPDATE SET \"Key3\" = " +
+            "(SELECT \"n0\".\"Amount\" FROM \"Orders\" AS \"n0\" WHERE \"n0\".\"OrderNo\" = \"Items\".\"OrderNo\")",
+            sql);
+
+        Assert.Equal(42, NpgsqlHarness.Params(parameters)["@p0"]);
+    }
+
+    [Fact]
+    public void Coalesce_over_navigation_yields_sql_null_for_unmatched_join()
+    {
+        var (sql, parameters) = NpgsqlHarness.GenerateSingle(b => b
+            .Update<Item>(op => op
+                .Where(x => x.Id == 1)
+                .Set(x => x.Key3, x => x.Order.ExplicitOrderItemId ?? 0)));
+
+        Assert.Contains(
+            "SET \"Key3\" = COALESCE((SELECT \"n0\".\"ExplicitOrderItemId\" FROM \"Orders\" AS \"n0\" " +
+            "WHERE \"n0\".\"OrderNo\" = \"Items\".\"OrderNo\"), @p0)",
+            sql);
+        Assert.Equal(0, NpgsqlHarness.Params(parameters)["@p0"]);
+    }
+
+    [Fact]
+    public void Composite_fk_and_joins_all_pairs()
+    {
+        var (sql, parameters) = NpgsqlHarness.GenerateSingle(b => b
+            .Update<Item>(op => op
+                .Where(x => x.Id == 1)
+                .Set(x => x.Key1, x => x.CustomerPair.Tier)));
+
+        Assert.Equal(
+            "UPDATE \"Items\" SET \"Key1\" = (SELECT \"n0\".\"Tier\" FROM \"CustomerComps\" AS \"n0\" " +
+            "WHERE \"n0\".\"ItemKey1\" = \"Items\".\"Key1\" AND \"n0\".\"ItemKey2\" = \"Items\".\"Key2\") " +
+            "WHERE \"Id\" = @p0;",
+            sql);
+        Assert.Single(parameters);
+    }
+
+    [Fact]
+    public void Multi_hop_nests_subqueries()
+    {
+        var (sql, _) = NpgsqlHarness.GenerateSingle(b => b
+            .Update<Item>(op => op
+                .Where(x => x.Id == 1)
+                .Set(x => x.Key3, x => x.Order.ExplicitOrderedItem.Key3)));
+
+        // hop 1: Item.Order ("n0" over "Orders"), hop 2: Order.ExplicitOrderedItem ("n1" over
+        // "Items", FK on the Order side so inner col = "Id", outer = "n0"."ExplicitOrderItemId").
+        Assert.Contains(
+            "SET \"Key3\" = (SELECT (SELECT \"n1\".\"Key3\" FROM \"Items\" AS \"n1\" " +
+            "WHERE \"n1\".\"Id\" = \"n0\".\"ExplicitOrderItemId\") " +
+            "FROM \"Orders\" AS \"n0\" WHERE \"n0\".\"OrderNo\" = \"Items\".\"OrderNo\")",
+            sql);
+    }
+
+    [Fact]
+    public void Nav_counter_is_deterministic_per_statement()
+    {
+        var (sql, _) = NpgsqlHarness.GenerateSingle(b => b
+            .Update<Item>(op => op
+                .Where(x => x.Id == 1)
+                .Set(x => x.Key3, x => (int)x.Order.Amount)
+                .Set(x => x.Key1, x => x.CustomerPair.Tier)));
+
+        // Depth-first emission order: the first Set's subquery takes "n0", the second "n1".
+        Assert.Contains("FROM \"Orders\" AS \"n0\"", sql);
+        Assert.Contains("FROM \"CustomerComps\" AS \"n1\"", sql);
+        Assert.DoesNotContain("n2", sql);
+    }
+
+    [Fact]
+    public void Collection_navigation_in_set_rhs_throws()
+    {
+        var ex = Record.Exception(() => NpgsqlHarness.GenerateSingle(b => b
+            .Update<Order>(op => op
+                .Where(x => x.OrderNo == "O-1")
+                .Set(x => x.Status, x => (OrderStatus)x.Customers.Count))));
+
+        var notSupported = Assert.IsType<NotSupportedException>(ex);
+        Assert.Contains("collection navigation", notSupported.Message);
+    }
+
+    [Fact]
+    public void Collection_navigation_after_reference_hop_throws_with_collection_message()
+    {
+        var ex = Record.Exception(() => NpgsqlHarness.GenerateSingle(b => b
+            .Update<Item>(op => op
+                .Where(x => x.Id == 1)
+                .Set(x => x.Key3, x => x.Order.Customers.Count))));
+
+        var notSupported = Assert.IsType<NotSupportedException>(ex);
+        Assert.Contains("collection navigation", notSupported.Message);
+    }
+
+    [Fact]
+    public void Nav_set_costs_zero_params_for_operation_budgeting()
+    {
+        // Npgsql emits one statement per operation; the planner still throws when a single
+        // operation exceeds the budget. With MaxParametersPerCommand=3, three nav UPDATEs
+        // (1 param each — the nav contributes 0) all generate instead of throwing.
+        var chunks = NpgsqlHarness.Generate(b =>
+        {
+            for (var i = 0; i < 3; i++)
+            {
+                var id = i + 1;
+                b.Update<Item>(op => op
+                    .Where(x => x.Id == id)
+                    .Set(x => x.Key3, x => (int)x.Order.Amount));
+            }
+        }, new BulkExecuteOptions { MaxParametersPerCommand = 3 });
+
+        Assert.Equal(3, chunks.Count);
+        for (var i = 0; i < chunks.Count; i++)
+        {
+            var sql = NpgsqlHarness.Normalize(chunks[i].CommandText);
+            Assert.Contains(
+                "SET \"Key3\" = " + ItemOrderAmountSubquery + " WHERE \"Id\" = @p0;",
+                sql);
+            Assert.Single(chunks[i].Parameters);
+        }
+    }
+
+    [Fact]
+    public void Method_call_wraps_navigation_subquery()
+    {
+        var (sql, _) = NpgsqlHarness.GenerateSingle(b => b
+            .Update<Item>(op => op
+                .Where(x => x.Id == 1)
+                .Set(x => x.Key1, x => x.CustomerPair.Tier.Trim())));
+
+        // PostgreSQL maps Trim to TRIM (single function), like SQLite.
+        Assert.Contains(
+            "SET \"Key1\" = TRIM((SELECT \"n0\".\"Tier\" FROM \"CustomerComps\" AS \"n0\" " +
+            "WHERE \"n0\".\"ItemKey1\" = \"Items\".\"Key1\" AND \"n0\".\"ItemKey2\" = \"Items\".\"Key2\"))",
+            sql);
+    }
+}
