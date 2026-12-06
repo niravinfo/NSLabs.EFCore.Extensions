@@ -220,8 +220,10 @@ public class JsonColumnWriteGoldenSqlTests
         // table name — the container reference is "Customers"."Contact", matching the
         // generator's guard/style convention (unlike SQLite's bare "Contact").
         Assert.Equal(
-            "INSERT INTO \"Customers\" (\"Id\", \"Active\", \"Code\", \"Name\") VALUES (@p0, @p1, @p2, @p3) " +
-            "ON CONFLICT (\"Id\") DO UPDATE SET \"Contact\" = jsonb_set(\"Customers\".\"Contact\", '{City}', to_jsonb(@p4));",
+            // F1 fix: the insert payload also carries the flattened owned Profile columns; the JSON
+            // container column stays excluded (structural gap by design).
+            "INSERT INTO \"Customers\" (\"Id\", \"Active\", \"Code\", \"Name\", \"Profile_DisplayName\", \"Profile_VerifiedAt\") VALUES (@p0, @p1, @p2, @p3, @p4, @p5) " +
+            "ON CONFLICT (\"Id\") DO UPDATE SET \"Contact\" = jsonb_set(\"Customers\".\"Contact\", '{City}', to_jsonb(@p6));",
             sql);
 
         var p = NpgsqlHarness.Params(chunks[0].Parameters);
@@ -229,7 +231,7 @@ public class JsonColumnWriteGoldenSqlTests
         Assert.Equal(false, p["@p1"]);
         Assert.Equal("C1", p["@p2"]);
         Assert.Equal("N", p["@p3"]);
-        Assert.Equal("Austin", p["@p4"]);
+        Assert.Equal("Austin", p["@p6"]);
     }
 
     [Fact]

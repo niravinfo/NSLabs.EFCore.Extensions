@@ -79,14 +79,15 @@ public class ChunkingTests
                 })),
             new BulkExecuteOptions { MaxParametersPerCommand = 8 });
 
-        Assert.Equal(2, chunks.Count);
+        // F1 fix: 5 params per row (Code, Name, Active + flattened Profile columns) —
+        // budget 8 fits one row per chunk, so three chunks.
+        Assert.Equal(3, chunks.Count);
 
-        // 3 params per row: two rows (6) fit in budget, the third spills to a second chunk.
         Assert.Equal([0], chunks[0].OperationIndices);
-        Assert.Contains("(VALUES (@p0, @p1, @p2), (@p3, @p4, @p5))", chunks[0].CommandText);
+        Assert.Contains("(VALUES (@p0, @p1, @p2, @p3, @p4))", chunks[0].CommandText);
 
         Assert.Equal([0], chunks[1].OperationIndices);
-        Assert.Contains("(VALUES (@p0, @p1, @p2))", chunks[1].CommandText);
+        Assert.Contains("(VALUES (@p0, @p1, @p2, @p3, @p4))", chunks[1].CommandText);
         Assert.DoesNotContain("@rc0 AS Op0, @rc0", chunks[1].CommandText);
     }
 

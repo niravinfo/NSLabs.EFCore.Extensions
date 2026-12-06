@@ -76,7 +76,8 @@ public class NpgsqlUpsertGoldenSqlTests
 
         Assert.Single(chunks);
         var sql = NpgsqlHarness.Normalize(chunks[0].CommandText);
-        Assert.Contains("VALUES (@p0, @p1, @p2), (@p3, @p4, @p5)", sql);
+        // F1 fix: flattened owned Profile columns join the insert payload — 5 params per row.
+        Assert.Contains("VALUES (@p0, @p1, @p2, @p3, @p4), (@p5, @p6, @p7, @p8, @p9)", sql);
     }
 
     [Fact]
@@ -129,8 +130,8 @@ public class NpgsqlUpsertGoldenSqlTests
                     new Customer { Code = "C" }
                 })), new BulkExecuteOptions { MaxParametersPerCommand = 8 });
 
-        // 3 cols per row (Code, Name, Active) => 3*3=9 >8 so split into 2 chunks: 2 rows +1 row
-        Assert.Equal(2, chunks.Count);
+        // 5 cols per row (+ flattened Profile columns, F1 fix) => capacity 1 row per chunk: 3 chunks
+        Assert.Equal(3, chunks.Count);
         Assert.Contains("VALUES (@p0", chunks[0].CommandText);
         Assert.Contains("VALUES (@p0", chunks[1].CommandText);
     }

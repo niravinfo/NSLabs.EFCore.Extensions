@@ -210,9 +210,12 @@ public class JsonColumnWriteGoldenSqlTests
 
         // SQLite upsert matched-update style: bare quoted columns, no target alias —
         // the container reference is plain "Contact", not [t].[Contact].
+        // F1 fix: the INSERT payload also carries the flattened owned Profile columns
+        // (Profile_DisplayName, Profile_VerifiedAt); the JSON container stays excluded.
         Assert.Equal(
-            "INSERT INTO \"Customers\" (\"Id\", \"Active\", \"Code\", \"Name\") VALUES (@p0, @p1, @p2, @p3) " +
-            "ON CONFLICT (\"Id\") DO UPDATE SET \"Contact\" = json_set(\"Contact\", '$.City', @p4);",
+            "INSERT INTO \"Customers\" (\"Id\", \"Active\", \"Code\", \"Name\", \"Profile_DisplayName\", \"Profile_VerifiedAt\") " +
+            "VALUES (@p0, @p1, @p2, @p3, @p4, @p5) " +
+            "ON CONFLICT (\"Id\") DO UPDATE SET \"Contact\" = json_set(\"Contact\", '$.City', @p6);",
             sql);
 
         var p = SqliteHarness.Params(chunks[0].Parameters);
@@ -220,7 +223,7 @@ public class JsonColumnWriteGoldenSqlTests
         Assert.Equal(false, p["@p1"]);
         Assert.Equal("C1", p["@p2"]);
         Assert.Equal("N", p["@p3"]);
-        Assert.Equal("Austin", p["@p4"]);
+        Assert.Equal("Austin", p["@p6"]);
     }
 
     [Fact]

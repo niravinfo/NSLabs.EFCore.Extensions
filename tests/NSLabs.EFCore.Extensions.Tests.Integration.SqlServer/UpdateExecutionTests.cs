@@ -426,9 +426,10 @@ public class UpdateExecutionTests : SqlServerTestBase
         var ids = Enumerable.Range(9111, 5).ToArray();
         await using (var context = Fixture.CreateContext())
         {
+            // Key2 = id keeps tracked seeds alternate-key unique (Task 1's {Key1, Key2} alternate key).
             foreach (var id in ids)
             {
-                context.Items.Add(new Item { Id = id, Key1 = "orig" });
+                context.Items.Add(new Item { Id = id, Key1 = "orig", Key2 = id });
             }
 
             await context.SaveChangesAsync();

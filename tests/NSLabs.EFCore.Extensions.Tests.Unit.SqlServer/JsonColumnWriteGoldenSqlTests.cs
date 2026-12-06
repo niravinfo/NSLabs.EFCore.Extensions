@@ -228,10 +228,12 @@ public class JsonColumnWriteGoldenSqlTests
         // correlated JSON patch shape.
         Assert.Equal(
             "DECLARE @rc0 int; " +
-            "MERGE INTO [Customers] WITH (HOLDLOCK) AS [t] USING (VALUES (@p0, @p1, @p2, @p3)) AS [s] ([Id], [Active], [Code], [Name]) " +
+            // F1 fix: the INSERT payload (MERGE source) also carries the flattened owned Profile
+        // columns; the JSON container column stays excluded (structural gap by design).
+        "MERGE INTO [Customers] WITH (HOLDLOCK) AS [t] USING (VALUES (@p0, @p1, @p2, @p3, @p4, @p5)) AS [s] ([Id], [Active], [Code], [Name], [Profile_DisplayName], [Profile_VerifiedAt]) " +
             "ON [t].[Id] = [s].[Id] " +
-            "WHEN MATCHED THEN UPDATE SET [Contact] = JSON_MODIFY([t].[Contact], '$.City', @p4) " +
-            "WHEN NOT MATCHED THEN INSERT ([Id], [Active], [Code], [Name]) VALUES ([s].[Id], [s].[Active], [s].[Code], [s].[Name]); " +
+            "WHEN MATCHED THEN UPDATE SET [Contact] = JSON_MODIFY([t].[Contact], '$.City', @p6) " +
+            "WHEN NOT MATCHED THEN INSERT ([Id], [Active], [Code], [Name], [Profile_DisplayName], [Profile_VerifiedAt]) VALUES ([s].[Id], [s].[Active], [s].[Code], [s].[Name], [s].[Profile_DisplayName], [s].[Profile_VerifiedAt]); " +
             "SET @rc0 = @@ROWCOUNT; " +
             "SELECT @rc0 AS Op0;",
             sql);
@@ -241,7 +243,7 @@ public class JsonColumnWriteGoldenSqlTests
         Assert.Equal(false, p["@p1"]);
         Assert.Equal("C1", p["@p2"]);
         Assert.Equal("N", p["@p3"]);
-        Assert.Equal("Austin", p["@p4"]);
+        Assert.Equal("Austin", p["@p6"]);
     }
 
     [Fact]

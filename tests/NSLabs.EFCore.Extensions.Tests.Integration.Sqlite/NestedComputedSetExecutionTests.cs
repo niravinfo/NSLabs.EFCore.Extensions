@@ -69,18 +69,12 @@ public class SqliteNestedComputedSetExecutionTests : SqliteTestBase
         Assert.Equal(1, (await verify.Items.AsNoTracking().SingleAsync(x => x.Id == id)).Key3);
     }
 
-    // BLOCKED (Task 10 finding, awaiting a src fix — src changes were out of this task's scope):
-    // the library's upsert INSERT-value binder enumerates only scalar properties, so the
-    // complex-type columns (Items.Details_Street, _City, _Zone — NOT NULL, no default) are
-    // omitted from the INSERT column list. SQLite's INSERT ... ON CONFLICT evaluates INSERT
-    // constraints before the conflict action, so even a matching row aborts with
-    // "NOT NULL constraint failed: Items.Details_Street" and the DO UPDATE never runs.
-    // Emitted SQL (diagnosed via the unit harness):
-    //   INSERT INTO "Items" ("Id","Active","CreatedAt","Key1","Key2","Key3","OrderNo","ParentId","Status")
-    //   VALUES (...) ON CONFLICT ("Id") DO UPDATE SET "Key3" = (SELECT "n0"."Amount" ...);
-    // The correlated bare-table outer reference itself (the Task 7 binding) is unproven at
-    // execution level until the insert binder handles complex properties.
-    [Fact(Skip = "Product defect: upsert insert binder omits complex-type columns (NOT NULL violation fires before DO UPDATE); see task-10-report.md")]
+    // Round-2 note: the F1 blocker (upsert INSERT binder omitted complex-type/owned columns,
+    // so SQLite's NOT NULL constraint on Items.Details_* fired before DO UPDATE) is fixed at
+    // the binder level; this scenario is now the execution-level proof of the Task 7 binding:
+    // the ON CONFLICT DO UPDATE subquery's bare-table outer references resolve against the
+    // pre-update row of the upsert target.
+    [Fact]
     public async Task Upsert_matched_update_reads_through_navigation()
     {
         const int id = 9703;
