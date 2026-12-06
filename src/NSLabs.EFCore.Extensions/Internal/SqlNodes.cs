@@ -128,3 +128,29 @@ internal sealed class SqlIsEmptyNode(IProperty property, bool negated = false) :
 
     public bool Negated { get; } = negated;
 }
+
+/// <summary>
+/// A reference navigation hop in a computed SET expression, emitted as a correlated
+/// scalar subquery: (SELECT [n{k}].&lt;inner&gt; FROM &lt;related table&gt; AS [n{k}]
+/// WHERE &lt;join pairs&gt;). <paramref name="inner"/> is the terminal scalar column on the
+/// related entity (or another <see cref="SqlNavigationNode"/> for multi-hop chains),
+/// so json/method wrappers compose around it as ordinary nodes.
+/// </summary>
+internal sealed class SqlNavigationNode(
+    INavigation navigation,
+    bool foreignKeyOnOuter,
+    SqlNode inner) : SqlNode
+{
+    public INavigation Navigation { get; } = navigation;
+
+    /// <summary>
+    /// True when the declaring side of the navigation's foreign key is the outer side
+    /// (the table the subquery correlates to). Inner join columns are then the principal
+    /// key properties; outer are the foreign key properties, and vice versa.
+    /// </summary>
+    public bool ForeignKeyOnOuter { get; } = foreignKeyOnOuter;
+
+    public SqlNode Inner { get; } = inner;
+
+    public IEntityType RelatedEntityType => Navigation.TargetEntityType;
+}

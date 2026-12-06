@@ -233,6 +233,9 @@ internal static class SqlServerSqlGenerator
     {
         var table = Quote(ModelBinder.GetTableName(operation.EntityType));
 
+        // Plain UPDATE/DELETE correlate navigation subqueries to the (unaliased) target table.
+        emitter.OuterTable = table;
+
         switch (operation.Kind)
         {
             case BulkOperationKind.Update:
@@ -283,6 +286,10 @@ internal static class SqlServerSqlGenerator
     {
         var spec = operation.UpsertSpec!;
         var entityType = operation.EntityType;
+
+        // The MERGE target is aliased [t]; correlated subqueries in the matched update
+        // qualify outer references with that alias (matching the ambient alias passed to Emit).
+        emitter.OuterTable = "[" + TargetAlias + "]";
 
         sql.Append("MERGE INTO ")
             .Append(Quote(ModelBinder.GetTableName(entityType)))
@@ -463,6 +470,9 @@ internal static class SqlServerSqlGenerator
         SqlLikeNode => 1,
         SqlInNode inNode => LargeListHelper.DecidedInCost(inNode, LargeListThreshold, opOverBudget),
         SqlIsEmptyNode => 0,
+        // Correlated subquery: join columns come from EF metadata, so it costs 0 parameters
+        // (whatever its inner expression costs is recursed into).
+        SqlNavigationNode navigation => CountDecidedNode(navigation.Inner, opOverBudget),
         _ => 0
     };
 
@@ -518,6 +528,22 @@ internal static class SqlServerSqlGenerator
 
         private bool _inGuard;
 
+        // Quoted outer qualifier ([Items] / [t]) for the outermost reference-navigation
+        // subquery of the statement currently being emitted. Set per statement
+        // (EmitStatement/EmitMerge), read only by EmitNavigation; a non-null ambient
+        // alias passed into Emit still wins (the MERGE target [t] reaches Emit as one).
+        public string OuterTable
+        {
+            get => _outerTable;
+            set => _outerTable = value ?? "";
+        }
+
+        private string _outerTable = "";
+
+        // Reference-navigation subquery counter: reset per statement so the n{k} aliases
+        // are deterministic (n0, n1, ... in emission order, depth-first).
+        private int _navCounter;
+
         public ParameterEmitter(int capacity = 8, int compatibilityLevel = 150)
         {
             _parameters = new List<SqlParam>(capacity);
@@ -529,6 +555,7 @@ internal static class SqlServerSqlGenerator
             _opOverBudget = opOverBudget;
             _guardOverBudget = guardOverBudget;
             _inGuard = false;
+            _navCounter = 0;
         }
 
         public void EmitGuard(StringBuilder sql, SqlNode node, IEntityType entityType, string? alias)
@@ -613,6 +640,10 @@ internal static class SqlServerSqlGenerator
                     EmitIsEmpty(sql, empty, entityType, alias);
                     break;
 
+                case SqlNavigationNode navigation:
+                    EmitNavigation(sql, navigation, entityType, alias);
+                    break;
+
                 case SqlBinaryNode { Operator: SqlBinaryOperator.And or SqlBinaryOperator.Or } logical:
                     sql.Append('(');
                     Emit(sql, logical.Left, entityType, alias);
@@ -638,6 +669,61 @@ internal static class SqlServerSqlGenerator
                 default:
                     throw new NotSupportedException($"Cannot emit node '{node.GetType().Name}'.");
             }
+        }
+
+        // (SELECT [n{k}].<inner> FROM <related table> AS [n{k}] WHERE <inner join col> = <outer join col> AND ...)
+        // The inner expression is emitted against the related entity with the subquery alias,
+        // so terminal scalars come out alias-qualified ([n0].[Amount]) and a nested navigation
+        // (multi-hop) recurses with the enclosing subquery alias as its outer qualifier.
+        // The outermost qualifier is the ambient alias ([t] in MERGE) or the plain UPDATE's
+        // target table (_outerTable). Multi-column joins are AND-joined in FK property order.
+        private void EmitNavigation(StringBuilder sql, SqlNavigationNode node, IEntityType entityType, string? alias)
+        {
+            var navigationAlias = "n" + _navCounter++;
+            var related = node.RelatedEntityType;
+            var foreignKey = node.Navigation.ForeignKey;
+
+            // Join sides: when the FK is declared on the departure (outer) side, the inner
+            // columns are the principal key properties; otherwise the inner columns are the
+            // FK properties (declared on the related table).
+            IReadOnlyList<IProperty> innerProperties;
+            IReadOnlyList<IProperty> outerProperties;
+            if (node.ForeignKeyOnOuter)
+            {
+                innerProperties = foreignKey.PrincipalKey.Properties;
+                outerProperties = foreignKey.Properties;
+            }
+            else
+            {
+                innerProperties = foreignKey.Properties;
+                outerProperties = foreignKey.PrincipalKey.Properties;
+            }
+
+            sql.Append("(SELECT ");
+            Emit(sql, node.Inner, related, navigationAlias);
+            sql.Append(" FROM ")
+                .Append(Quote(ModelBinder.GetTableName(related)))
+                .Append(" AS [")
+                .Append(navigationAlias)
+                .Append("] WHERE ");
+
+            var outerQualifier = alias is not null ? "[" + alias + "]" : _outerTable;
+            for (var i = 0; i < innerProperties.Count; i++)
+            {
+                if (i > 0)
+                {
+                    sql.Append(" AND ");
+                }
+
+                sql.Append('[').Append(navigationAlias).Append("].")
+                    .Append(Quote(ModelBinder.GetColumnName(innerProperties[i], related)))
+                    .Append(" = ")
+                    .Append(outerQualifier)
+                    .Append('.')
+                    .Append(Quote(ModelBinder.GetColumnName(outerProperties[i], entityType)));
+            }
+
+            sql.Append(')');
         }
 
         public void EmitValue(StringBuilder sql, object? value)

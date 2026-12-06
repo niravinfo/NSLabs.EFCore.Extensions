@@ -78,10 +78,112 @@ internal static class SetExpressionTranslator
             return new SqlColumnNode(resolution.ScalarProperty!);
         }
 
-        // Reference/Collection navigation and JSON members are later tiers; the message is the
+        if (resolution.Kind is MemberResolutionKind.ReferenceNavigation or MemberResolutionKind.CollectionNavigation)
+        {
+            // The chain hits a navigation hop: fold the chain from the (first) navigation hop
+            // into correlated scalar subqueries. A collection hop terminates the walk with its
+            // own message. ResolveChain stopped at the navigation but not its index; hop
+            // resolution is cached per metadata, so the rewalk below is two dictionary hits.
+            var navigationIndex = IndexOfFirstNavigationHop(entityType, chain);
+            return TranslateNavigationTail(entityType, chain, navigationIndex, member);
+        }
+
+        // JSON members and whole containers are later tiers; the message is the
         // pre-resolver diagnostic for nested member accesses, kept unchanged.
         throw new NotSupportedException(
             $"Member access '{member}' is not supported in computed SET expressions. Only direct entity property access (x.Prop), x.Prop.Length, and captured variables are supported.");
+    }
+
+    /// <summary>
+    /// Index of the first navigation hop in the chain, or -1 when the chain terminates
+    /// before any navigation. Mirrors ResolveChain's walk (complex hops continue, a
+    /// navigation ends the walk); reuses the resolver's per-hop cache.
+    /// </summary>
+    private static int IndexOfFirstNavigationHop(ITypeBase root, IReadOnlyList<System.Reflection.MemberInfo> chain)
+    {
+        var current = root;
+        for (var i = 0; i < chain.Count; i++)
+        {
+            var hop = current is IEntityType entityType
+                ? EntityMemberResolver.Resolve(entityType, chain[i])
+                : EntityMemberResolver.Resolve((IComplexType)current, chain[i]);
+
+            switch (hop.Kind)
+            {
+                case MemberResolutionKind.ComplexMember:
+                    current = hop.NextType!;
+                    break;
+
+                case MemberResolutionKind.ReferenceNavigation:
+                case MemberResolutionKind.CollectionNavigation:
+                    return i;
+
+                default:
+                    // Terminating hop (scalar/json) before any navigation: no navigation to fold.
+                    return -1;
+            }
+        }
+
+        return -1;
+    }
+
+    /// <summary>
+    /// Resolves the tail of the chain (from the navigation hop at <paramref name="index"/> on)
+    /// into nested <see cref="SqlNavigationNode"/>s: each reference hop wraps the remaining
+    /// tail resolved against the related entity, until a terminal scalar column. Complex
+    /// hops inside the tail continue the walk (they flatten into related-table columns);
+    /// JSON terminals stay a later tier and throw the generic diagnostic.
+    /// </summary>
+    private static SqlNode TranslateNavigationTail(ITypeBase departure, IReadOnlyList<System.Reflection.MemberInfo> chain, int index, MemberExpression member)
+    {
+        if (index < 0 || index >= chain.Count)
+        {
+            // The navigation itself is the terminal value of the SET expression; a whole
+            // related entity is not a scalar. Existing diagnostic, kept unchanged.
+            throw new NotSupportedException(
+                $"Member access '{member}' is not supported in computed SET expressions. Only direct entity property access (x.Prop), x.Prop.Length, and captured variables are supported.");
+        }
+
+        var hop = departure is IEntityType entityType
+            ? EntityMemberResolver.Resolve(entityType, chain[index])
+            : EntityMemberResolver.Resolve((IComplexType)departure, chain[index]);
+
+        switch (hop.Kind)
+        {
+            case MemberResolutionKind.ScalarColumn:
+                if (index == chain.Count - 1)
+                {
+                    return new SqlColumnNode(hop.ScalarProperty!);
+                }
+
+                // Scalar mid-chain cannot be traversed; same diagnostic the resolver's walk emits.
+                throw new InvalidOperationException(
+                    $"Property '{departure.DisplayName()}.{chain[index + 1].Name}' is not part of the EF model and cannot be used in bulk operations.");
+
+            case MemberResolutionKind.ReferenceNavigation:
+            {
+                var navigation = hop.Navigation!;
+                var foreignKey = navigation.ForeignKey;
+                // Inner/outer join side: the declaring side of the FK is the side the subquery
+                // correlates FROM (outer) when it is the departure side. Navigations resolve
+                // from entity types only, so the cast above already established the entity.
+                var foreignKeyOnOuter = foreignKey.DeclaringEntityType.IsAssignableFrom((IEntityType)departure);
+                var inner = TranslateNavigationTail(navigation.TargetEntityType, chain, index + 1, member);
+                return new SqlNavigationNode(navigation, foreignKeyOnOuter, inner);
+            }
+
+            case MemberResolutionKind.ComplexMember:
+                return TranslateNavigationTail(hop.NextType!, chain, index + 1, member);
+
+            case MemberResolutionKind.CollectionNavigation:
+                throw new NotSupportedException(
+                    $"Member access '{member}' traverses a collection navigation and cannot be read in computed SET expressions. Only reference navigations (x.Related.Scalar) are supported.");
+
+            default:
+                // JSON scalar terminal: later tier; keep the generic diagnostic.
+                throw new NotSupportedException(
+                    $"Member access '{member}' is not supported in computed SET expressions. Only direct entity property access (x.Prop), x.Prop.Length, and captured variables are supported.");
+        }
     }
 
     private static SqlNode TranslateConditional(ConditionalExpression conditional, IEntityType entityType, ParameterExpression entityParameter)
@@ -402,6 +504,12 @@ internal static class SetExpressionTranslator
     private static IProperty ResolveProperty(MemberExpression member, IEntityType entityType)
     {
         var resolution = EntityMemberResolver.Resolve(entityType, member.Member);
+        if (resolution.Kind == MemberResolutionKind.CollectionNavigation)
+        {
+            throw new NotSupportedException(
+                $"'{entityType.DisplayName()}.{member.Member.Name}' is a collection navigation and cannot be read in computed SET expressions.");
+        }
+
         return resolution.Kind == MemberResolutionKind.ScalarColumn
             ? resolution.ScalarProperty!
             : throw new InvalidOperationException(
