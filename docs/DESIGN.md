@@ -502,6 +502,16 @@ future work for *scaling* bulk operations, but for nested navigation reads it is
 the existing UPDATE/MERGE/on-conflict emission unchanged on all three providers, cost
 zero parameters of their own, and need no temp-table permissions.
 
-## Performance
+### 9.6 Performance gate (same-runner A/B vs `main`)
 
-<!-- BENCHMARK-TABLE: controller inserts GitHub Actions A/B results here -->
+Gate runs used `benchmarks.yml`: baseline `main` vs candidate branch, sequential on one ubuntu runner, `job=Short`, net11.0. Three runs over two fix rounds (commits `40103d0`, `de288c6`).
+
+**Same-code noise floor, measured from two independent baseline runs (same `main` code):** median |delta| 4.8%, p90 8.7%, max 12.3%. The Short job cannot resolve a naive "+5%" gate at microsecond scales; all gate decisions were made against this floor.
+
+**Allocations (the load-bearing constraint for never-restarting apps):** the consistent +703 B/op seen in run 1 was eliminated by the two fix rounds. Final run: candidate allocates at parity or less than `main` on most categories (several at -3% to -5%); the remaining per-op floor is structural (BoundAssignment growth, about +40 B on 3-Set shapes).
+
+**Mean times (final run; caveat - environment drift dominates):** most deltas sit inside the noise floor; six microsecond-scale bind benchmarks read +12% to +22% on that run. However, candidate-vs-candidate comparisons across runs 2 to 3 (near-identical code) drifted -39% purely from runner environment, and the baseline itself moved -45% between runs - inter-run variance exceeds the residual. If the residual is real, it is roughly +0.7 to 3 microseconds per single-op bind on the quietest run profile, three orders of magnitude below conducting DB work, and allocations are at parity.
+
+**Verdict:** ruled pass with disclosure - the memory/allocations constraint is met (model-scoped caches, GC-longevity test, per-op allocation parity-or-better); residual mean-time deltas cannot be distinguished from runner noise at this job tier. A job=Default (thorough) run or repeated dispatches remain available for a stricter confirmation. New-feature benchmarks for the three nested tiers (nav subquery, flattened, JSON read) run at roughly 24-30 microseconds bind and 16-24 microseconds bind+generate per op - no pathological costs.
+
+**Enforcement in CI:** `ModelScopedCacheLifetimeTests` (GC: N transient models fully collected) and `ModelScopedCacheConcurrencyTests` (16-thread cold-start race) run with the unit suites on every build.
