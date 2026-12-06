@@ -248,10 +248,13 @@ internal static class EntityMemberResolver
 
                     if (i == chain.Count - 1)
                     {
-                        // Whole container as terminal (legal only for JSON writes in a later task).
+                        // Whole JSON container (or a nested whole sub-document) as terminal.
+                        // JsonPath is container-relative and NULL for the container itself;
+                        // the container column travels separately in ContainerColumnName.
+                        // JSON writes (Task 6) bind these; reads throw upstream.
                         return containerMemberName is null
                             ? hop
-                            : hop with { JsonPath = "$." + containerMemberName + (jsonPrefix is null ? "" : "." + jsonPrefix) };
+                            : hop with { JsonPath = jsonPrefix is null ? null : "$." + jsonPrefix };
                     }
 
                     current = hop.NextType!;

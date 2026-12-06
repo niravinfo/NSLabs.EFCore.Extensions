@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
 using System.Linq.Expressions;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
@@ -67,7 +69,28 @@ internal static class ModelBinder
         => ModelScopedCache.GetOrAdd(property, ColumnNameKey, property, static _ => new ColumnNameStore())
             .GetOrAdd(entityType, property);
 
-    public static IProperty ResolveSelector(LambdaExpression selector, IEntityType entityType)
+    /// <summary>
+    /// The bound form of a Set/Update target: a scalar column, a whole JSON container
+    /// document, or a path inside a JSON container. Pure immutable data resolved once
+    /// per operation through <see cref="EntityMemberResolver"/>.
+    /// </summary>
+    internal readonly record struct SetTarget
+    {
+        /// <summary>
+        /// Terminal scalar column property (ScalarColumn and Json-path targets); null for
+        /// whole-container targets — the container column has no <see cref="IProperty"/>
+        /// (Task 5 spike, EF 10.0.15/11.0.0), so it travels as <see cref="ContainerColumnName"/>.
+        /// </summary>
+        public IProperty? Property { get; init; }
+
+        /// <summary>Container column name for JSON writes (whole-document and per-path); null otherwise.</summary>
+        public string? ContainerColumnName { get; init; }
+
+        /// <summary>Container-relative patch path ("$.City") for per-path writes; null for whole-document writes.</summary>
+        public string? JsonPatchPath { get; init; }
+    }
+
+    public static SetTarget ResolveSetTarget(LambdaExpression selector, IEntityType entityType)
     {
         var body = UnwrapConvert(selector.Body);
 
@@ -82,25 +105,52 @@ internal static class ModelBinder
         if (body is MemberExpression member
             && EntityMemberResolver.TryExtractMemberChain(body, selector.Parameters[0], chain))
         {
-            return ResolveSetTargetSelector(selector, entityType, chain);
+            return ResolveSetTarget(selector, entityType, chain);
         }
 
         throw new NotSupportedException(
             $"Selector '{selector}' is not supported. Only direct member selectors like x => x.Prop are supported.");
     }
 
-    private static IProperty ResolveSetTargetSelector(LambdaExpression selector, IEntityType entityType, List<System.Reflection.MemberInfo> chain)
+    private static SetTarget ResolveSetTarget(LambdaExpression selector, IEntityType entityType, List<System.Reflection.MemberInfo> chain)
     {
         var resolution = EntityMemberResolver.ResolveChain(entityType, chain);
-        if (resolution.Kind == MemberResolutionKind.ScalarColumn)
+        switch (resolution.Kind)
         {
-            // Root property or flattened nested member: identical BoundAssignment as a root property.
-            return resolution.ScalarProperty!;
-        }
+            case MemberResolutionKind.ScalarColumn:
+                // Root property or flattened nested member: identical BoundAssignment as a root property.
+                return new SetTarget { Property = resolution.ScalarProperty! };
 
-        throw new NotSupportedException(
-            $"Selector '{selector}' is not supported as a SET target: {DescribeSetTargetFailure(resolution)}. " +
-            SetTargetHint);
+            case MemberResolutionKind.JsonScalar:
+            {
+                // Per-path JSON write: the terminal scalar drives identity, writability and
+                // value conversion; the container column carries the write target.
+                var scalar = resolution.ScalarProperty!;
+                return new SetTarget
+                {
+                    Property = scalar,
+                    ContainerColumnName = resolution.ContainerColumnName!,
+                    JsonPatchPath = resolution.JsonPath!
+                };
+            }
+
+            case MemberResolutionKind.ComplexMember when resolution.ContainerColumnName is not null && resolution.JsonPath is not null:
+                // A complex member nested inside a JSON container is the terminal: a whole
+                // sub-document patch. Raw string insertion would not round-trip as JSON
+                // (JSON_MODIFY needs a JSON_QUERY wrapper), so reject until that lands.
+                throw new NotSupportedException(
+                    $"'{resolution.JsonPath}' inside JSON container '{resolution.ContainerColumnName}' is a nested sub-document; " +
+                    "set its scalar members per path instead, e.g. Set(x => x.Container.Member.Value, value).");
+
+            case MemberResolutionKind.ComplexMember when resolution.ContainerColumnName is not null:
+                // Whole JSON container document: SET [Contact] = <serialized POCO | NULL>.
+                return new SetTarget { ContainerColumnName = resolution.ContainerColumnName };
+
+            default:
+                throw new NotSupportedException(
+                    $"Selector '{selector}' is not supported as a SET target: {DescribeSetTargetFailure(resolution)}. " +
+                    SetTargetHint);
+        }
     }
 
     private static string DescribeSetTargetFailure(MemberResolution resolution)
@@ -110,16 +160,96 @@ internal static class ModelBinder
                 $"navigation '{resolution.Navigation!.Name}' targets another table",
             MemberResolutionKind.CollectionNavigation =>
                 $"'{resolution.Navigation!.Name}' is a collection navigation",
-            MemberResolutionKind.JsonScalar =>
-                $"'{resolution.JsonPath}' is a JSON-mapped member (JSON writes are not supported yet)",
-            MemberResolutionKind.ComplexMember when resolution.JsonPath is not null =>
-                $"'{resolution.JsonPath}' is a whole JSON-mapped container (JSON writes are not supported yet)",
             MemberResolutionKind.ComplexMember =>
                 "it names a whole flattened container; set the terminal member instead, e.g. Set(x => x.Details.Street, value)",
             _ => throw new InvalidOperationException($"Unexpected SET-target resolution kind {resolution.Kind}.")
         };
 
     private const string SetTargetHint = "SET targets must resolve to a column of the entity's own table.";
+
+    // Whole-document JSON writes serialize the POCO at bind time, once per operation (never
+    // per row). EF-parity choices (owned-ToJson documents, pinned by the Task 6 goldens and
+    // recorded in the task report; README documentation lands in Task 11):
+    //   - member naming follows the CLR member name and [JsonPropertyName] attributes — the
+    //     same names EF's GetJsonPropertyName() honors (STJ reads the attribute natively);
+    //   - null members are omitted: EF builds fresh documents with per-property JSON_MODIFY
+    //     chains where a NULL new value removes the member, so omitted nulls round-trip the
+    //     document shape EF itself saves.
+    private static readonly JsonSerializerOptions JsonDocumentWriteOptions = new()
+    {
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+    };
+
+    /// <summary>Serializes a whole-document JSON container write value (null stays null = SQL NULL).</summary>
+    internal static object? SerializeJsonDocument(object? value)
+        => value is null ? null : JsonSerializer.Serialize(value, value.GetType(), JsonDocumentWriteOptions);
+
+    /// <summary>
+    /// Per-operation SET-target duplicate guard (pinned rules): the same scalar column twice
+    /// throws; the same container path twice throws; whole-container + path on one container
+    /// in one operation throws (either order); distinct paths on one container merge into one
+    /// nested JSON_MODIFY chain at emission.
+    /// </summary>
+    internal sealed class SetTargetTracker
+    {
+        private readonly string _prefix;
+        private readonly HashSet<IProperty> _columns = [];
+        private readonly HashSet<(string Container, string Path)> _paths = [];
+        private readonly HashSet<string> _containersWithPath = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _wholeDocuments = new(StringComparer.Ordinal);
+
+        public SetTargetTracker(BulkOperationKind kind, int operationIndex, IEntityType entityType)
+            => _prefix = $"{kind} operation #{operationIndex} on '{entityType.DisplayName()}'";
+
+        public void Add(in SetTarget target, string verb)
+        {
+            if (target.ContainerColumnName is null)
+            {
+                var property = target.Property!;
+                if (!_columns.Add(property))
+                {
+                    throw new InvalidOperationException(
+                        $"{_prefix} assigns '{property.Name}' more than once; combine the calls into a single {verb}(...) per column.");
+                }
+
+                return;
+            }
+
+            if (target.JsonPatchPath is null)
+            {
+                if (_containersWithPath.Contains(target.ContainerColumnName))
+                {
+                    ThrowMixed(target.ContainerColumnName);
+                }
+
+                if (!_wholeDocuments.Add(target.ContainerColumnName))
+                {
+                    throw new InvalidOperationException(
+                        $"{_prefix} assigns the whole JSON container '{target.ContainerColumnName}' more than once; " +
+                        "combine the calls into a single Set(...) per container.");
+                }
+
+                return;
+            }
+
+            if (_wholeDocuments.Contains(target.ContainerColumnName))
+            {
+                ThrowMixed(target.ContainerColumnName);
+            }
+
+            _containersWithPath.Add(target.ContainerColumnName);
+            if (!_paths.Add((target.ContainerColumnName, target.JsonPatchPath)))
+            {
+                throw new InvalidOperationException(
+                    $"{_prefix} assigns JSON path '{target.JsonPatchPath}' on container '{target.ContainerColumnName}' more than once; " +
+                    "combine the calls into a single Set(...) per path.");
+            }
+        }
+
+        private void ThrowMixed(string container)
+            => throw new InvalidOperationException(
+                $"{_prefix} cannot set both the whole JSON container '{container}' and a path inside it in the same operation.");
+    }
 
     public static object? ConvertToProvider(IProperty property, object? value)
     {

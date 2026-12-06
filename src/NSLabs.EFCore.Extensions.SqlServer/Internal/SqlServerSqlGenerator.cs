@@ -246,27 +246,7 @@ internal static class SqlServerSqlGenerator
                 }
 
                 sql.Append("UPDATE ").Append(table).Append(" SET ");
-
-                for (var i = 0; i < operation.Assignments.Count; i++)
-                {
-                    if (i > 0)
-                    {
-                        sql.Append(", ");
-                    }
-
-                    var assignment = operation.Assignments[i];
-                    sql.Append(Quote(ModelBinder.GetColumnName(assignment.Property, operation.EntityType)))
-                        .Append(" = ");
-
-                    if (assignment.ValueExpression is not null)
-                    {
-                        emitter.Emit(sql, assignment.ValueExpression, operation.EntityType);
-                    }
-                    else
-                    {
-                        emitter.EmitValue(sql, assignment.Value);
-                    }
-                }
+                EmitAssignments(emitter, sql, operation.Assignments, operation.EntityType, alias: null);
 
                 break;
 
@@ -356,26 +336,7 @@ internal static class SqlServerSqlGenerator
 
             if (operation.Assignments.Count > 0)
             {
-                for (var i = 0; i < operation.Assignments.Count; i++)
-                {
-                    if (i > 0)
-                    {
-                        sql.Append(", ");
-                    }
-
-                    var assignment = operation.Assignments[i];
-                    sql.Append(Quote(ModelBinder.GetColumnName(assignment.Property, entityType)))
-                        .Append(" = ");
-
-                    if (assignment.ValueExpression is not null)
-                    {
-                        emitter.Emit(sql, assignment.ValueExpression, entityType, TargetAlias);
-                    }
-                    else
-                    {
-                        emitter.EmitValue(sql, assignment.Value);
-                    }
-                }
+                EmitAssignments(emitter, sql, operation.Assignments, entityType, alias: TargetAlias);
             }
             else
             {
@@ -432,6 +393,121 @@ internal static class SqlServerSqlGenerator
             }
 
             emitter.Emit(sql, operation.PredicateParts[i], operation.EntityType);
+        }
+    }
+
+    // Tier 3 JSON writes: per-path assignments on one container fold into a single nested
+    // JSON_MODIFY chain at the FIRST path-Set's position, in user call order (inner = first
+    // Set): JSON_MODIFY(JSON_MODIFY([Contact], '$.City', @p0), '$.ZipCode', @p1). Whole-container
+    // writes are ordinary column assignments whose value is the bind-time serialized document.
+    // Plain-column statements take exactly the branches they took before (same column quoting,
+    // same value emission, same parameter order), so non-JSON goldens stay byte-identical.
+    // Emission consumes one parameter per path value — the planners already count each
+    // path assignment as 1, so chunk boundaries and emitted @pK agree by construction.
+    private static void EmitAssignments(
+        ParameterEmitter emitter,
+        StringBuilder sql,
+        IReadOnlyList<BoundAssignment> assignments,
+        IEntityType entityType,
+        string? alias)
+    {
+        var emittedAny = false;
+        HashSet<string>? foldedContainers = null;
+
+        for (var i = 0; i < assignments.Count; i++)
+        {
+            var assignment = assignments[i];
+            if (assignment.JsonPatchPath is not null)
+            {
+                foldedContainers ??= new HashSet<string>(StringComparer.Ordinal);
+                if (!foldedContainers.Add(assignment.ContainerColumnName!))
+                {
+                    // This container was already folded at its first path-Set's position.
+                    continue;
+                }
+            }
+
+            if (emittedAny)
+            {
+                sql.Append(", ");
+            }
+
+            emittedAny = true;
+
+            if (assignment.JsonPatchPath is not null)
+            {
+                // The folded patch chain is the NEW VALUE of the container column,
+                // positioned here at the first path-Set's place in the SET list.
+                sql.Append(Quote(assignment.ContainerColumnName!)).Append(" = ");
+                EmitJsonPatchChain(emitter, sql, assignments, assignment.ContainerColumnName!, entityType, alias);
+                continue;
+            }
+
+            // Whole-container writes address the container column by name; there is no IProperty.
+            var column = assignment.ContainerColumnName is not null
+                ? Quote(assignment.ContainerColumnName)
+                : Quote(ModelBinder.GetColumnName(assignment.Property!, entityType));
+            sql.Append(column).Append(" = ");
+
+            if (assignment.ValueExpression is not null)
+            {
+                emitter.Emit(sql, assignment.ValueExpression, entityType, alias);
+            }
+            else
+            {
+                emitter.EmitValue(sql, assignment.Value);
+            }
+        }
+    }
+
+    private static void EmitJsonPatchChain(
+        ParameterEmitter emitter,
+        StringBuilder sql,
+        IReadOnlyList<BoundAssignment> assignments,
+        string containerColumnName,
+        IEntityType entityType,
+        string? alias)
+    {
+        var patchCount = 0;
+        for (var i = 0; i < assignments.Count; i++)
+        {
+            if (assignments[i].JsonPatchPath is not null && assignments[i].ContainerColumnName == containerColumnName)
+            {
+                patchCount++;
+            }
+        }
+
+        // One JSON_MODIFY wrapper per patch; the (alias-qualified) container column is the
+        // innermost expression, so the FIRST Set lands innermost — EF's own nesting shape.
+        for (var i = 0; i < patchCount; i++)
+        {
+            sql.Append("JSON_MODIFY(");
+        }
+
+        ParameterEmitter.AppendAlias(sql, alias);
+        sql.Append(Quote(containerColumnName));
+
+        for (var i = 0; i < assignments.Count; i++)
+        {
+            var assignment = assignments[i];
+            if (assignment.JsonPatchPath is null || assignment.ContainerColumnName != containerColumnName)
+            {
+                continue;
+            }
+
+            sql.Append(", '");
+            ParameterEmitter.AppendJsonPathLiteral(sql, assignment.JsonPatchPath);
+            sql.Append("', ");
+            if (assignment.ValueExpression is not null)
+            {
+                emitter.Emit(sql, assignment.ValueExpression, entityType, alias);
+            }
+            else
+            {
+                emitter.EmitValue(sql, assignment.Value);
+            }
+
+            sql.Append(')');
         }
     }
 
@@ -773,7 +849,8 @@ internal static class SqlServerSqlGenerator
 
         // EF names are identifiers, so quotes cannot normally occur; the scan keeps the
         // literal safe if a renamed JSON property ever contains one.
-        private static void AppendJsonPathLiteral(StringBuilder sql, string path)
+        // Accessed by the enclosing class's JSON patch emitters (same declaration space).
+        internal static void AppendJsonPathLiteral(StringBuilder sql, string path)
         {
             for (var i = 0; i < path.Length; i++)
             {
@@ -798,7 +875,8 @@ internal static class SqlServerSqlGenerator
             sql.Append(name);
         }
 
-        private static void AppendAlias(StringBuilder sql, string? alias)
+        // Accessed by the enclosing class's JSON patch emitters (same declaration space).
+        internal static void AppendAlias(StringBuilder sql, string? alias)
         {
             if (alias is not null)
             {

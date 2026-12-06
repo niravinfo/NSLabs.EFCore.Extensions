@@ -372,28 +372,72 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
 
         operation.PredicateParts.Add(LinqPredicateTranslator.Translate(builder.Predicate, entityType, builder.Predicate.Parameters[0]));
 
-        var assignedUpdateColumns = new HashSet<IProperty>();
+        var tracker = new ModelBinder.SetTargetTracker(BulkOperationKind.Update, operation.GlobalIndex, entityType);
         foreach (var (selector, value, valueExpression) in builder.Sets)
         {
-            var property = ModelBinder.ResolveSelector(selector, entityType);
-            if (!assignedUpdateColumns.Add(property))
+            var target = ModelBinder.ResolveSetTarget(selector, entityType);
+            tracker.Add(target, verb: "Set");
+
+            if (target.Property is null)
             {
-                throw new InvalidOperationException(
-                    $"Update operation #{operation.GlobalIndex} on '{entityType.DisplayName()}' assigns '{property.Name}' more than once; " +
-                    "combine the calls into a single Set(...) per column.");
+                // Whole JSON container document: serialized at bind time; the container has
+                // no IProperty, so the target travels as the container column name.
+                if (valueExpression is not null)
+                {
+                    throw new NotSupportedException(
+                        $"Computed SET expressions are not supported for the whole JSON container '{target.ContainerColumnName}'; pass a container instance (or null) instead.");
+                }
+
+                operation.Assignments.Add(new BoundAssignment
+                {
+                    ContainerColumnName = target.ContainerColumnName,
+                    Value = ModelBinder.SerializeJsonDocument(value)
+                });
+                continue;
+            }
+
+            if (target.ContainerColumnName is not null)
+            {
+                // Per-path JSON_MODIFY patch: the terminal scalar drives writability +
+                // value conversion, exactly like a plain column target.
+                ModelBinder.EnsureWritable(target.Property);
+                if (valueExpression is not null)
+                {
+                    var sqlNode = SetExpressionTranslator.Translate(valueExpression, entityType, valueExpression.Parameters[0]);
+                    ValidateComputedAssignmentType(target.Property, valueExpression);
+                    NormalizeComputedParameters(sqlNode);
+                    operation.Assignments.Add(new BoundAssignment
+                    {
+                        Property = target.Property,
+                        ContainerColumnName = target.ContainerColumnName,
+                        JsonPatchPath = target.JsonPatchPath,
+                        ValueExpression = sqlNode
+                    });
+                }
+                else
+                {
+                    operation.Assignments.Add(new BoundAssignment
+                    {
+                        Property = target.Property,
+                        ContainerColumnName = target.ContainerColumnName,
+                        JsonPatchPath = target.JsonPatchPath,
+                        Value = ModelBinder.ConvertToProvider(target.Property, value)
+                    });
+                }
+                continue;
             }
 
             if (valueExpression is not null)
             {
-                ModelBinder.EnsureWritable(property);
+                ModelBinder.EnsureWritable(target.Property);
                 var sqlNode = SetExpressionTranslator.Translate(valueExpression, entityType, valueExpression.Parameters[0]);
-                ValidateComputedAssignmentType(property, valueExpression);
+                ValidateComputedAssignmentType(target.Property, valueExpression);
                 NormalizeComputedParameters(sqlNode);
-                operation.Assignments.Add(new BoundAssignment { Property = property, ValueExpression = sqlNode });
+                operation.Assignments.Add(new BoundAssignment { Property = target.Property, ValueExpression = sqlNode });
             }
             else
             {
-                operation.Assignments.Add(ModelBinder.CreateAssignment(property, value));
+                operation.Assignments.Add(ModelBinder.CreateAssignment(target.Property, value));
             }
         }
 
@@ -466,35 +510,78 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
             insertColumns.Add(discriminator);
         }
 
-        var assignedUpsertColumns = new HashSet<IProperty>();
+        var tracker = new ModelBinder.SetTargetTracker(BulkOperationKind.Upsert, operation.GlobalIndex, entityType);
         var conflictSetForCheck = new HashSet<IProperty>(conflictProperties);
         foreach (var (selector, value, valueExpression) in builder.Sets)
         {
-            var property = ModelBinder.ResolveSelector(selector, entityType);
-            if (conflictSetForCheck.Contains(property))
+            var target = ModelBinder.ResolveSetTarget(selector, entityType);
+
+            // Conflict columns are always scalar columns; JSON targets can never be one.
+            if (target.Property is not null && conflictSetForCheck.Contains(target.Property))
             {
                 throw new InvalidOperationException(
-                    $"Upsert operation #{operation.GlobalIndex} on '{entityType.DisplayName()}': Update(...) cannot target conflict column '{property.Name}'.");
+                    $"Upsert operation #{operation.GlobalIndex} on '{entityType.DisplayName()}': Update(...) cannot target conflict column '{target.Property.Name}'.");
             }
 
-            if (!assignedUpsertColumns.Add(property))
+            tracker.Add(target, verb: "Update");
+
+            if (target.Property is null)
             {
-                throw new InvalidOperationException(
-                    $"Upsert operation #{operation.GlobalIndex} on '{entityType.DisplayName()}' assigns '{property.Name}' more than once; " +
-                    "combine the calls into a single Update(...) per column.");
+                // Whole JSON container document (matched update): serialized at bind time.
+                if (valueExpression is not null)
+                {
+                    throw new NotSupportedException(
+                        $"Computed update expressions are not supported for the whole JSON container '{target.ContainerColumnName}'; pass a container instance (or null) instead.");
+                }
+
+                operation.Assignments.Add(new BoundAssignment
+                {
+                    ContainerColumnName = target.ContainerColumnName,
+                    Value = ModelBinder.SerializeJsonDocument(value)
+                });
+                continue;
+            }
+
+            if (target.ContainerColumnName is not null)
+            {
+                ModelBinder.EnsureWritable(target.Property);
+                if (valueExpression is not null)
+                {
+                    var sqlNode = SetExpressionTranslator.Translate(valueExpression, entityType, valueExpression.Parameters[0]);
+                    ValidateComputedAssignmentType(target.Property, valueExpression);
+                    NormalizeComputedParameters(sqlNode);
+                    operation.Assignments.Add(new BoundAssignment
+                    {
+                        Property = target.Property,
+                        ContainerColumnName = target.ContainerColumnName,
+                        JsonPatchPath = target.JsonPatchPath,
+                        ValueExpression = sqlNode
+                    });
+                }
+                else
+                {
+                    operation.Assignments.Add(new BoundAssignment
+                    {
+                        Property = target.Property,
+                        ContainerColumnName = target.ContainerColumnName,
+                        JsonPatchPath = target.JsonPatchPath,
+                        Value = ModelBinder.ConvertToProvider(target.Property, value)
+                    });
+                }
+                continue;
             }
 
             if (valueExpression is not null)
             {
-                ModelBinder.EnsureWritable(property);
+                ModelBinder.EnsureWritable(target.Property);
                 var sqlNode = SetExpressionTranslator.Translate(valueExpression, entityType, valueExpression.Parameters[0]);
-                ValidateComputedAssignmentType(property, valueExpression);
+                ValidateComputedAssignmentType(target.Property, valueExpression);
                 NormalizeComputedParameters(sqlNode);
-                operation.Assignments.Add(new BoundAssignment { Property = property, ValueExpression = sqlNode });
+                operation.Assignments.Add(new BoundAssignment { Property = target.Property, ValueExpression = sqlNode });
             }
             else
             {
-                operation.Assignments.Add(ModelBinder.CreateAssignment(property, value));
+                operation.Assignments.Add(ModelBinder.CreateAssignment(target.Property, value));
             }
         }
 

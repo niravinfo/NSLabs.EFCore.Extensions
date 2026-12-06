@@ -170,6 +170,11 @@ internal static class SqliteSqlGenerator
                 {
                     if (i > 0) sql.Append(", ");
                     var assignment = operation.Assignments[i];
+                    if (assignment.ContainerColumnName is not null)
+                    {
+                        throw new NotSupportedException($"JSON column writes ('{assignment.ContainerColumnName}') are currently supported only on SQL Server.");
+                    }
+
                     sql.Append(Quote(ModelBinder.GetColumnName(assignment.Property, operation.EntityType)))
                        .Append(" = ");
 
@@ -246,6 +251,11 @@ internal static class SqliteSqlGenerator
             {
                 if (i > 0) sql.Append(", ");
                 var assignment = operation.Assignments[i];
+                if (assignment.ContainerColumnName is not null)
+                {
+                    throw new NotSupportedException($"JSON column writes ('{assignment.ContainerColumnName}') are currently supported only on SQL Server.");
+                }
+
                 sql.Append(Quote(ModelBinder.GetColumnName(assignment.Property, entityType)))
                    .Append(" = ");
 
