@@ -13,6 +13,28 @@ public sealed class BenchItem
     public int Key3 { get; set; }
 
     public bool Active { get; set; }
+
+    // Nested-computed-SET benchmark shapes (feat/computed-set-navigations):
+    // FK reference navigation, flattened complex member, JSON-mapped owned member.
+    public string? OrderNo { get; set; }
+
+    public BenchOrder? Order { get; set; }
+
+    public BenchItemDetails Details { get; set; } = new();
+
+    public BenchContact? Contact { get; set; }
+}
+
+public sealed class BenchItemDetails
+{
+    public int Zone { get; set; }
+}
+
+public sealed class BenchContact
+{
+    public string? City { get; set; }
+
+    public int ZipCode { get; set; }
 }
 
 public sealed class BenchOrder
@@ -35,6 +57,11 @@ public sealed class BenchmarkDbContext(DbContextOptions<BenchmarkDbContext> opti
             entity.ToTable("Items");
             entity.HasKey(x => x.Id);
             entity.Property(x => x.Id).ValueGeneratedOnAdd();
+            entity.ComplexProperty(x => x.Details);
+            entity.HasOne(x => x.Order)
+                .WithMany()
+                .HasForeignKey(x => x.OrderNo);
+            entity.OwnsOne(x => x.Contact, owned => owned.ToJson());
         });
 
         modelBuilder.Entity<BenchOrder>(entity =>
