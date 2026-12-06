@@ -88,6 +88,53 @@ await db.BulkExecuteAsync(b =>
 
 Computed expressions support arithmetic (`+ - * / %`), string concatenation (`+`), conditionals (`? :`), coalesce (`??`), string methods (`ToUpper/ToLower/Trim/Substring/Replace/Concat`) and `Math` methods (`Abs/Ceiling/Floor/Round/Truncate/Min/Max`), the same set as EF Core `ExecuteUpdate`'s `SetProperty`. `Math.Min` and `Math.Max` translate to `LEAST`/`GREATEST` where supported (SQLite uses `MIN`/`MAX`). On SQL Server they require compatibility level 160 or higher.
 
+### Nested computed SET: navigations, flattened objects, JSON columns
+
+Computed `Set(...)` expressions and `Where(...)` reads honor the same nested model shapes EF Core queries do, on all three providers. Three tiers are supported.
+
+**Tier 1 — FK reference navigations in computed SET values.** The navigation renders as a correlated scalar subquery; multi-hop nests chain subqueries and composite FKs are AND-joined. Upsert matched-updates qualify the outer reference with the target alias (`[t]` on SQL Server, the quoted table name on PostgreSQL, bare table columns on SQLite):
+
+```csharp
+// SQL Server: SET [Key3] = (SELECT [n0].[Amount] FROM [Orders] AS [n0] WHERE [n0].[OrderNo] = [Items].[OrderNo])
+b.Update<Item>(op => op.Where(x => x.Id == 6)
+                       .Set(x => x.Key3, x => (int)x.Order.Amount));
+```
+
+Not supported (throws): navigation reads inside `Where(...)` (filtered joins are not generated), a `Set` whose **target** goes through a navigation (bulk targets are root-table only), and collection navigations anywhere (the exception names "collection navigation").
+
+**Tier 2 — flattened nested members (complex types and owned/table-split entities).** `Where(...)` reads, SET right-hand values and SET targets all map to ordinary columns of the same row:
+
+```csharp
+b.Update<Item>(op => op.Where(x => x.Details.City == "Portland")
+                       .Set(x => x.Details.Street, "1 Main St")     // SET [Details_Street] = @p0
+                       .Set(x => x.Key1, x => x.Details.Zone));    // SET [Key1] = [Details_Zone]
+```
+
+Upsert `Insert` payloads carry the flattened value columns read from the instance (a null container instance binds a NULL parameter; the database enforces NOT NULL).
+
+**Tier 3 — JSON-mapped nested objects (`ToJson()`).**
+
+- **Reads** in SET right-hand values and `Where(...)` (including `== null` / `!= null` → `IS [NOT] NULL`) go through the provider's JSON functions: SQL Server `JSON_VALUE([Contact], '$.City')`, SQLite `json_extract("Contact", '$.City')`, PostgreSQL `"Contact"->>'City'`.
+- **Whole-document writes**: `Set(x => x.Contact, capturedPoco)` serializes the POCO at bind time into one JSON string parameter and replaces the container column. Serializer: System.Text.Json with null members omitted (when writing), default naming, and `[JsonPropertyName]` attributes honored. EF fluent JSON rename configuration (`HasJsonProperty`-style) is **not** honored by the serializer — prefer `[JsonPropertyName]` for renamed members.
+- **Per-path patches**: `Set(x => x.Contact.City, "Austin")` patches one member. Distinct paths into the same container merge into **one nested patch chain** in user call order (innermost call first): `SET [Contact] = JSON_MODIFY(JSON_MODIFY([Contact], '$.City', @p0), '$.ZipCode', @p1)`. Computed SET values compose as the patch's new-value argument. The same path twice throws, and a whole-document Set plus a path Set on the same container in one operation throws in both orderings.
+- **Upsert**: matched updates carry JSON patches fine; the upsert **INSERT** payload cannot carry JSON containers yet (there is no container property in EF's metadata) — freshly inserted rows simply get no JSON document and any NOT NULL constraint surfaces from the database. Matched updates work.
+
+**Null path-patch values differ per provider — a porting hazard:**
+
+| Provider | Patch function | `Set(path, null)` result |
+|---|---|---|
+| SQL Server | `JSON_MODIFY` (lax) | **Removes the member** from the document (matches EF Core's own patch behavior) |
+| SQLite | `json_set` | Stores a **JSON null** at the path |
+| PostgreSQL | `jsonb_set` (STRICT) | **NULLs the entire document column** |
+
+Code written against SQL Server will silently wipe whole documents on PostgreSQL. Avoid null path-writes on PostgreSQL, or guard them (skip the patch when the value is null, `COALESCE`-style). An early-throw option for PostgreSQL null path-writes is a possible future hardening.
+
+**Null semantics generally.** An unmatched optional navigation yields SQL `NULL` (the subquery returns no row); a JSON path over a missing key follows the provider function's semantics; constraint violations (e.g. writing NULL into a NOT NULL column) are surfaced by the database, never normalized client-side.
+
+**Long-running applications.** All caches whose keys or values hold EF model metadata are stored as runtime annotations on the model objects themselves, so cache lifetime equals model lifetime — transient models are never retained by this library (verified by a GC-longevity test in CI). Note a separate EF Core behavior: EF itself pins one internal service provider per distinct `DbContextOptions` forever unless you call `.EnableServiceProviderCaching(false)`; that retention is EF's, not this library's. CLR-metadata-keyed caches (compiled expression evaluation) use ordinary static dictionaries whose keys live for the assembly lifetime.
+
+**Known edges.** TPH (table-per-hierarchy) derived-type flattened members are under-enumerated in upsert insert payloads when binding resolves against a sibling/base type — flattened columns of derived types may not all be inserted. Nested whole sub-document targets (`Set(x => x.Contact.Nested, obj)` where `Nested` is a complex member inside the container) are rejected with a clear message (a raw JSON string without a `JSON_QUERY` wrapper would not round-trip); scalar members inside containers keep working per-path.
+
 ### Deferred builder
 
 ```csharp

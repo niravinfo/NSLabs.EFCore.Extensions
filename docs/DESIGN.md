@@ -374,3 +374,134 @@ samples/
 | Entry points | `db.BulkExecuteAsync(...)` inline; `db.CreateBulkBatch()` deferred builder (accumulate anywhere, execute once); `db.Items.BulkUpdateAsync/BulkUpsertAsync` as single-table sugar |
 | Multi-table batching | Yes. One round trip across all operations; submission order defines execution and FK-safe sequencing. The transaction is caller-controlled: there is no implicit transaction, and `Database.CurrentTransaction` is respected (see `README.md#transactions`). |
 | Per-provider capability (hard rule) | Ship native support per provider; never hold back all providers because one lacks support. Core builds provider-neutral nodes; each generator emits natively or throws a provider-specific `NotSupportedException` naming the required version or level and how to enable it. No silent cross-dialect rewrites with diverging semantics: for example, `CASE WHEN` is not used as a substitute for `LEAST`, because `LEAST` ignores NULLs while `CASE WHEN` takes the `ELSE` branch. Fail fast instead, as EF Core does. |
+
+---
+
+## 9. Appendix — nested computed SET (navigations, flattened, JSON) — implemented
+
+Branch `feat/computed-set-navigations` (2026-12-06, issue niravinfo/notes#32). User-facing
+behavior and limitations are documented in `README.md` ("Nested computed SET"); this
+appendix records the verified internals: EF metadata accessors, the cache-lifetime
+policy, per-provider JSON patch shapes, and the upsert flattened-columns fix.
+
+### 9.1 Verified EF Core metadata APIs (EF 10.0.15 on net10.0, EF 11.0.0 on net11.0)
+
+All verified by compile/run spike against the exact referenced package versions; behavior
+is additionally pinned by golden-SQL tests. Identical on both versions:
+
+- `GetOrAddRuntimeAnnotationValue<TValue, TArg>(string, Func<TArg?, TValue>, TArg?)` is an
+  **interface method on `IAnnotatable`** (not an extension), callable on `IEntityType`,
+  `IComplexType` and `IProperty`. `FindRuntimeAnnotationValue(string)` and
+  `AddRuntimeAnnotation(string, object?)` also verified. No `ConditionalWeakTable`
+  fallback was needed on either TFM.
+- JSON container metadata: `RelationalTypeBaseExtensions.GetContainerColumnName()` on
+  `IReadOnlyTypeBase` (returns the container column, e.g. `Contact`; null on
+  non-container types) and `Property.GetJsonPropertyName()` (Relational extension;
+  null when unset, so the resolver falls back to the member name). Both usable from the
+  core project via the Relational reference.
+- **No container `IProperty` exists** for a `ToJson()` mapping: the owner's property list
+  contains only scalar/flattened columns; the container is never a property. Consequently
+  an `IsJsonColumn` property check does not exist as such in these versions (compile-probed);
+  the binding model carries `(string containerColumnName, IProperty? scalarProperty)`
+  instead of two properties.
+
+### 9.2 Cache-lifetime policy (implemented)
+
+Binding constraint (the design spec's "Caching & lifetime" section): caches keyed by — or
+holding values referencing — EF model metadata must never outlive the model.
+
+- **Storage**: every metadata-keyed cache is a **runtime annotation on the metadata
+  object** (namespaced prefix `NSLabs.EFCore.Extensions:`), so cache lifetime equals model
+  lifetime and GC collects both together. This replaced the four static
+  `ConcurrentDictionary`s in `ModelBinder` (table name, column name, converter, compiled
+  getter).
+- **Thread-safety (verified, not assumed)**: EF's shared `AnnotatableBase` stores runtime
+  annotations in a `ConcurrentDictionary<string, Annotation>` on **both** referenced
+  versions (verified by reflection against the shipped assemblies). The implementation
+  uses a lock-free `FindRuntimeAnnotationValue` fast path plus a locked, double-checked
+  `AddRuntimeAnnotation` cold path; `ModelScopedCacheConcurrencyTests` races reader/writer
+  threads from a cold cache and asserts every concurrent read equals EF's own metadata
+  answers.
+- **Enforcement in CI**: `ModelScopedCacheLifetimeTests` builds throwaway models, warms
+  every cache, drops all references, forces GC, and asserts every `WeakReference` probe is
+  dead. The test was proven sensitive by failing against the pre-retrofit implementation
+  (stash control experiment).
+- **Honest boundary — EF's own retention**: EF Core 10/11 pins one internal service
+  provider per **distinct `DbContextOptions`** in a static `ServiceProviderCache`, forever
+  (reproduced with a plain EF scratch app, zero NSLabs code). That retention is EF's, not
+  this library's; the GC test therefore uses `.EnableServiceProviderCaching(false)` so only
+  code under test can retain a model. Users running truly transient models should know
+  about the EF option.
+- CLR-metadata-keyed caches (compiled expression evaluation, `ExpressionEvaluatorCache`)
+  keep ordinary static dictionaries: their keys (`MemberInfo`, `Type`, expression shapes)
+  live for the assembly lifetime and never entrap EF objects.
+
+### 9.3 JSON patch shapes per provider
+
+All providers emit **one merged nested patch chain per container column** at the first
+path-Set's position, in user call order, innermost = first `Set`:
+
+```sql
+-- SQL Server                     -- SQLite                                  -- PostgreSQL
+SET [Contact] =                   SET "Contact" =                           SET "Contact" =
+  JSON_MODIFY(                      json_set(                                  jsonb_set(
+    JSON_MODIFY([Contact],            json_set("Contact",                         jsonb_set("Contact",
+      '$.City', @p0),                   '$.City', @p0),                             '{City}', to_jsonb(@p0)),
+    '$.ZipCode', @p1)                  '$.ZipCode', @p1)                           '{ZipCode}', to_jsonb(@p1))
+```
+
+- **PostgreSQL patch values** use `to_jsonb(@p)`, not `@p::jsonb` — a scalar string
+  `'Austin'::jsonb` errors (not valid JSON), while `to_jsonb` produces the correct JSON
+  scalar. EF's own provider has no per-path patch translation to mirror (it always writes
+  whole jsonb columns), so `to_jsonb` is the semantic requirement.
+- **Whole-document writes** are one pre-serialized JSON string parameter everywhere:
+  `SET [Contact] = @pN` (SQL Server, SQLite) and `SET "Contact" = @pN::jsonb` (PostgreSQL,
+  explicit cast because the column is jsonb). Null POCO means SQL NULL. Serialization:
+  System.Text.Json at bind time, null members omitted (when writing), default naming,
+  `[JsonPropertyName]` honored.
+- **Null patch values diverge provider-faithfully** (documented in README as a porting
+  hazard): SQL Server `JSON_MODIFY` lax mode **removes the member** (EF parity,
+  dotnet/efcore#33392); SQLite `json_set` stores a **JSON null**; PostgreSQL `jsonb_set`
+  is STRICT — NULL ON NULL INPUT — so a NULL value **NULLs the entire document column**
+  (PG bug #13961). An early-throw option for PostgreSQL null path-writes is a possible
+  future hardening.
+- **Typed (non-string) reads**: SQL Server wraps with `CAST(JSON_VALUE(...) AS {store
+  type})` whenever the CLR type is not string (`JSON_VALUE` returns fixed nvarchar(4000));
+  SQLite emits **no CAST** (`json_extract` returns the JSON value's natural type and
+  comparisons coerce under SQLite's flexible typing); PostgreSQL **CASTs** (`->>` returns
+  text and PG has no implicit text/integer comparison operator; efcore.pg#3784
+  corroborates). Paths convert `$`-form to PG's `{A,B}` array literal.
+
+### 9.4 Upsert INSERT flattened-columns fix
+
+`ModelBinder.GetFlattenedInsertColumns` (added when SQLite integration proved the gap)
+enumerates root complex properties (recursively, nested complex properties included) and
+table-sharing owned navigations (recursively, with a visited-entity set preventing
+inverse-ownership loops); each leaf becomes an insert column with a hoisted, precompiled
+per-row reader. Columns land after the root scalars, before the discriminator; full-row
+matched updates also write flattened columns back (EF-parity full-row semantics).
+
+Boundaries:
+
+- **JSON containers are excluded from INSERT payloads** — a fresh insert whose
+  JSON-mapped members are NOT NULL surfaces the constraint from the database, while
+  matched updates carry patches fine. This is structural: EF exposes no container
+  `IProperty` to enumerate (see 9.1).
+- **TPH edge (known limitation)**: flattened members declared on TPH *derived* types are
+  under-enumerated when binding resolves against a sibling/base type — derived-type
+  flattened columns may not all be inserted. Documented limitation; a unit-test pin is a
+  candidate follow-up.
+- A null container instance on the POCO binds a NULL parameter — no client-side default;
+  the database enforces NOT NULL.
+
+### 9.5 Strategy B superseded for this feature
+
+Section 4's "Strategy B: staging table plus set-based UPDATE JOIN (phase 2)" remains
+future work for *scaling* bulk operations, but for nested navigation reads it is
+**superseded by correlated scalar subqueries** (Approach A of the design spec): they fit
+the existing UPDATE/MERGE/on-conflict emission unchanged on all three providers, cost
+zero parameters of their own, and need no temp-table permissions.
+
+## Performance
+
+<!-- BENCHMARK-TABLE: controller inserts GitHub Actions A/B results here -->
