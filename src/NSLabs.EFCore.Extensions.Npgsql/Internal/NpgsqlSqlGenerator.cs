@@ -318,7 +318,14 @@ internal static class NpgsqlSqlGenerator
                 ? LargeListHelper.NonNullCount(inNode.Values)
                 : 1,
         SqlIsEmptyNode => 0,
-        _ => 0
+        // Same recursion semantics as the other providers' counting walks: navigation
+        // subqueries contribute whatever their inner expression costs (0 today).
+        SqlNavigationNode navigation => CountParameterNodes(navigation.Inner),
+        // Contract (fix round 1): every node type reachable from SET-RHS translation must
+        // be enumerated above with the same recursion semantics as LargeListHelper.SlowCountNode,
+        // so planning and emission can never silently agree to disagree. (SQL emission for
+        // navigation nodes lands with the Tier 8 mirror; counting already agrees.)
+        _ => throw new NotSupportedException($"Node '{node.GetType().Name}' is not handled by CountParameterNodes.")
     };
 
     private static int CountMethodArgs(SqlMethodCallNode method)

@@ -99,7 +99,15 @@ internal static class LargeListHelper
         SqlLikeNode => 1,
         SqlInNode inNode => NonNullCount(inNode.Values),
         SqlIsEmptyNode => 0,
-        _ => 0
+        // Same recursion semantics as the provider CountDecidedNode walks: a navigation
+        // subquery's params (if a later tier ever puts one inside nav.Inner) are counted,
+        // never silently dropped as 0.
+        SqlNavigationNode navigation => SlowCountNode(navigation.Inner),
+        // Contract (fix round 1): this walk is the slow-path twin of the providers'
+        // CountDecidedNode walks and must enumerate every SqlNode subtype they do;
+        // an unhandled type means chunk-boundary planning could disagree with
+        // emission, so it throws loudly instead of counting 0.
+        _ => throw new NotSupportedException($"Node '{node.GetType().Name}' is not handled by SlowCountNode.")
     };
 
     public static int SlowCountMethodArgs(SqlMethodCallNode method)

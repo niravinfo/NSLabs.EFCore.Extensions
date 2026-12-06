@@ -1,3 +1,5 @@
+using NSLabs.EFCore.Extensions.Internal;
+
 namespace NSLabs.EFCore.Extensions.Tests.Unit.SqlServer;
 
 public class ChunkingTests
@@ -169,5 +171,19 @@ public class ChunkingTests
         Assert.True(chunks.Count >= 1);
         Assert.True(chunks.Sum(c => c.Parameters.Count) > 100);
         Assert.All(chunks, c => Assert.NotEmpty(c.CommandText));
+    }
+
+    // Fix-round-1 coverage: every node type reachable from SET-RHS translation must be
+    // enumerated explicitly by the parameter-counting walks; an unknown node throws
+    // instead of silently counting 0 (chunk planning could then disagree with emission).
+    private sealed class UnhandledNode : SqlNode;
+
+    [Fact]
+    public void Unhandled_node_type_throws_in_slow_count_instead_of_counting_zero()
+    {
+        var ex = Assert.Throws<NotSupportedException>(
+            () => LargeListHelper.SlowCountNode(new UnhandledNode()));
+
+        Assert.Contains("UnhandledNode", ex.Message);
     }
 }

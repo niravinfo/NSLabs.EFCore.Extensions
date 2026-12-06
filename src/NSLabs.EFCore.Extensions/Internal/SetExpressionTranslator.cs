@@ -119,7 +119,11 @@ internal static class SetExpressionTranslator
                     return i;
 
                 default:
-                    // Terminating hop (scalar/json) before any navigation: no navigation to fold.
+                    // Terminating hop (a scalar, or a JSON terminal) before any navigation is
+                    // intentional: -1 makes TranslateNestedMember skip the navigation fold.
+                    // JSON terminals then re-throw the generic unsupported-member message
+                    // (the JSON read/write tier handles them later); resolved scalars can
+                    // never reach here because ResolveChain returned ScalarColumn first.
                     return -1;
             }
         }

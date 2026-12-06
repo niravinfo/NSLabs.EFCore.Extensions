@@ -62,7 +62,8 @@ public class ComputedSetNavigationGoldenSqlTests
                 .Set(x => x.Key3, x => (int)x.ExplicitOrder.Status + 1)));
 
         // FK declared on Order (related side): inner col = [ExplicitOrderItemId] (on [Orders]),
-        // outer col = [Id] (on [Items]) — the flip of the Item.Order case.
+        // outer col = [Id] (on [Items]). The join flip of the Item.Order case, whose FK is
+        // declared on the departure side.
         Assert.Contains(
             "SET [Key3] = ((SELECT [n0].[Status] FROM [Orders] AS [n0] " +
             "WHERE [n0].[ExplicitOrderItemId] = [Items].[Id]) + @p0)",

@@ -473,7 +473,10 @@ internal static class SqlServerSqlGenerator
         // Correlated subquery: join columns come from EF metadata, so it costs 0 parameters
         // (whatever its inner expression costs is recursed into).
         SqlNavigationNode navigation => CountDecidedNode(navigation.Inner, opOverBudget),
-        _ => 0
+        // Contract (fix round 1): every node type reachable from SET-RHS translation must be
+        // enumerated above with the same recursion semantics LargeListHelper.SlowCountNode
+        // uses, so planning and emission can never silently disagree. Unknown = loud failure.
+        _ => throw new NotSupportedException($"Node '{node.GetType().Name}' is not handled by CountDecidedNode.")
     };
 
     private static int CountDecidedMethodArgs(SqlMethodCallNode method, bool opOverBudget)
@@ -535,7 +538,7 @@ internal static class SqlServerSqlGenerator
         public string OuterTable
         {
             get => _outerTable;
-            set => _outerTable = value ?? "";
+            set => _outerTable = value;
         }
 
         private string _outerTable = "";

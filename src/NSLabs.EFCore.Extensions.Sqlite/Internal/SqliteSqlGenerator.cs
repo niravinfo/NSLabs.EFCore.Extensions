@@ -325,7 +325,14 @@ internal static class SqliteSqlGenerator
         SqlLikeNode => 1,
         SqlInNode inNode => LargeListHelper.DecidedInCost(inNode, LargeListThreshold, opOverBudget),
         SqlIsEmptyNode => 0,
-        _ => 0
+        // Same recursion semantics as the other providers' counting walks: navigation
+        // subqueries contribute whatever their inner expression costs (0 today).
+        SqlNavigationNode navigation => CountDecidedNode(navigation.Inner, opOverBudget),
+        // Contract (fix round 1): every node type reachable from SET-RHS translation must
+        // be enumerated above with the same recursion semantics as LargeListHelper.SlowCountNode,
+        // so planning and emission can never silently disagree. (SQL emission for navigation
+        // nodes lands with the Tier 7 mirror; counting already agrees across providers.)
+        _ => throw new NotSupportedException($"Node '{node.GetType().Name}' is not handled by CountDecidedNode.")
     };
 
     private static int CountDecidedMethodArgs(SqlMethodCallNode method, bool opOverBudget)
