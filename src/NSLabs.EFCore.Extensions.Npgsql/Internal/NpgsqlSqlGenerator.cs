@@ -249,16 +249,16 @@ internal static class NpgsqlSqlGenerator
     // Tier 3 JSON writes (Task 8): per-path assignments on one container fold into a single
     // nested jsonb_set chain at the FIRST path-Set's position, in user call order (inner =
     // first Set): jsonb_set(jsonb_set("Contact", '{City}', to_jsonb(@p0)), '{ZipCode}', to_jsonb(@p1))
-    //; the same nesting semantics as the SQL Server JSON_MODIFY and SQLite json_set tiers.
+    // The nesting semantics match the SQL Server JSON_MODIFY and SQLite json_set tiers.
     // Patch values wrap in to_jsonb(...): jsonb_set's third argument must be jsonb and the
     // raw value is a bare CLR scalar; to_jsonb('Austin') is "Austin", while 'Austin'::jsonb
     // errors ('Austin' is not valid JSON). Whole-container writes carry the bind-time
     // serialized document string, cast ::jsonb because the column is jsonb.
     //
     // DELIBERATE provider semantics (Task 11 docs): jsonb_set is STRICT (NULL ON NULL
-    // INPUT); a SQL NULL patch value produces NULL for the WHOLE document, not SQL
+    // INPUT), so a SQL NULL patch value produces NULL for the WHOLE document, not SQL
     // Server's JSON_MODIFY member removal and not SQLite's json_set JSON-null storage.
-    // Provider-faithful; pinned by JsonColumnWriteGoldenSqlTests. Emission consumes one
+    // Provider-faithful, and pinned by JsonColumnWriteGoldenSqlTests. Emission consumes one
     // parameter per path value; the planner already counts each path assignment as 1.
     private static void EmitAssignments(
         ParameterEmitter emitter,
@@ -467,7 +467,7 @@ internal static class NpgsqlSqlGenerator
         return sb.ToString();
     }
 
-    // Short (schema-stripped) table name; the alias used by the upsert matched-update path
+    // Short (schema-stripped) table name: the alias used by the upsert matched-update path
     // so target references qualify as "Table"."Col" (valid there: the INSERT target is
     // unaliased, so the table name refers to the matched row).
     internal static string ShortTableName(IEntityType entityType)
@@ -477,7 +477,7 @@ internal static class NpgsqlSqlGenerator
         return dot >= 0 ? raw.Substring(dot + 1) : raw;
     }
 
-    // "$.City" -> '{City}'; "$.A.B" -> '{A,B}'; the text[] array literal jsonb_set wants.
+    // the JSON path into the text[] array literal jsonb_set wants: "$.City" -> '{City}', "$.A.B" -> '{A,B}'.
     // EF JSON-property names are identifiers, so segments are emitted bare; anything that
     // could break the array literal fails loudly instead of silently.
     private static void AppendJsonPathArray(StringBuilder sql, string jsonPath)
@@ -543,7 +543,7 @@ internal static class NpgsqlSqlGenerator
         // numbering (@p0, @p1, ...) and generated SQL stay byte-identical.
         // `alias` (when set) is the quoted-table qualifier for target-row references in the
         // upsert matched-update path; "Table"."Col", byte-identical to the old
-        // EmitQualified/QualifiedColumn emission; and the subquery alias ("n0") inside
+        // EmitQualified/QualifiedColumn emission, and the subquery alias ("n0") inside
         // navigation subqueries.
         public void Emit(StringBuilder sql, SqlNode node, IEntityType entityType, string? alias = null)
         {
