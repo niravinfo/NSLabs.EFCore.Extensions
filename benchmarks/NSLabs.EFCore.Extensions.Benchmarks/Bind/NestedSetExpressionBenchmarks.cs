@@ -8,7 +8,7 @@ namespace NSLabs.EFCore.Extensions.Benchmarks.Bind;
 /// flattened complex members, FK reference-navigation subqueries, and JSON path reads
 /// all resolve through EntityMemberResolver at translate time. Mirrors the flat
 /// sentinels in SetExpressionBenchmarks so the A/B run isolates the resolution cost.
-/// Offline — no database.
+/// Offline; no database.
 /// </summary>
 public class NestedSetExpressionBenchmarks : BenchmarkBase
 {

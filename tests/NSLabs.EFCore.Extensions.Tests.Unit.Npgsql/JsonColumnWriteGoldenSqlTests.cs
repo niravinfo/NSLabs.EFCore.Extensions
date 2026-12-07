@@ -3,17 +3,17 @@ using NSLabs.EFCore.Extensions.Internal;
 namespace NSLabs.EFCore.Extensions.Tests.Unit.Npgsql;
 
 // Task 8 mirror of the SqlServer/Sqlite JsonColumnWriteGoldenSqlTests: JSON column writes on
-// PostgreSQL — whole-document replacement and per-path jsonb_set patches. Whole-document SET
+// PostgreSQL; whole-document replacement and per-path jsonb_set patches. Whole-document SET
 // serializes the POCO at bind time exactly like the other providers, but the pre-serialized
 // text parameter is cast ::jsonb because the column is jsonb. Per-path SET folds all paths
 // of one container into a single nested jsonb_set chain at the first path-Set's position
 // (inner = first Set), matching the cross-provider contract (JSON_MODIFY / json_set nesting).
 // Patch values wrap in to_jsonb(...) because jsonb_set's third argument must be jsonb and
 // the raw value arrives as a bare CLR scalar (to_jsonb('Austin') = "Austin", unlike
-// 'Austin'::jsonb which errors — 'Austin' is not valid JSON).
+// 'Austin'::jsonb which errors; 'Austin' is not valid JSON).
 //
 // DELIBERATE provider semantics (note for Task 11 docs): with a SQL NULL patch value,
-// jsonb_set is STRICT (NULL ON NULL INPUT) — it returns NULL for the WHOLE document, not a
+// jsonb_set is STRICT (NULL ON NULL INPUT); it returns NULL for the WHOLE document, not a
 // member removal (SQL Server's JSON_MODIFY) and not a stored JSON null (SQLite's json_set).
 // This is provider-faithful and pinned below; see the generator comment.
 public class JsonColumnWriteGoldenSqlTests
@@ -93,7 +93,7 @@ public class JsonColumnWriteGoldenSqlTests
                 .Set(x => x.Contact.City, "Austin")
                 .Set(x => x.Contact.ZipCode, 78701)));
 
-        // Inner = FIRST Set ($.City); user call order; one column position — matching
+        // Inner = FIRST Set ($.City); user call order; one column position; matching
         // the SQL Server JSON_MODIFY and SQLite json_set goldens' nesting semantics.
         Assert.Equal(
             "UPDATE \"Customers\" SET \"Contact\" = jsonb_set(jsonb_set(\"Contact\", '{City}', to_jsonb(@p0)), '{ZipCode}', to_jsonb(@p1)) " +
@@ -115,7 +115,7 @@ public class JsonColumnWriteGoldenSqlTests
                 .Set<string>(x => x.Contact.City, (string?)null)));
 
         // Pinning PostgreSQL's documented STRICT behavior: jsonb_set(NULL new_value) returns
-        // NULL for the entire document — to_jsonb(NULL) is NULL, and a STRICT function with
+        // NULL for the entire document; to_jsonb(NULL) is NULL, and a STRICT function with
         // a NULL argument never runs. This diverges from BOTH other providers: SQL Server's
         // JSON_MODIFY REMOVES the member, SQLite's json_set stores a JSON null.
         // Deliberate, provider-faithful divergence (note for Task 11 docs).
@@ -217,7 +217,7 @@ public class JsonColumnWriteGoldenSqlTests
         var sql = NpgsqlHarness.Normalize(chunks[0].CommandText);
 
         // PG DO UPDATE matched-update convention: target columns qualified as the quoted
-        // table name — the container reference is "Customers"."Contact", matching the
+        // table name; the container reference is "Customers"."Contact", matching the
         // generator's guard/style convention (unlike SQLite's bare "Contact").
         Assert.Equal(
             // F1 fix: the insert payload also carries the flattened owned Profile columns; the JSON
@@ -239,7 +239,7 @@ public class JsonColumnWriteGoldenSqlTests
     {
         // Npgsql emits one statement per operation; the planner counts each merged
         // path value as 1 parameter (op #0: 2 path values + 1 Where = 3). With
-        // MaxParametersPerCommand = 3 the operation fits exactly — proving planning
+        // MaxParametersPerCommand = 3 the operation fits exactly; proving planning
         // and emission agree on the merged chain's parameter cost.
         var options = new BulkExecuteOptions { MaxParametersPerCommand = 3 };
         var chunks = NpgsqlHarness.Generate(b =>

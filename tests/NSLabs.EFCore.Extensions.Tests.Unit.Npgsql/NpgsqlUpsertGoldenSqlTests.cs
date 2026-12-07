@@ -76,7 +76,7 @@ public class NpgsqlUpsertGoldenSqlTests
 
         Assert.Single(chunks);
         var sql = NpgsqlHarness.Normalize(chunks[0].CommandText);
-        // F1 fix: flattened owned Profile columns join the insert payload — 5 params per row.
+        // F1 fix: flattened owned Profile columns join the insert payload; 5 params per row.
         Assert.Contains("VALUES (@p0, @p1, @p2, @p3, @p4), (@p5, @p6, @p7, @p8, @p9)", sql);
     }
 

@@ -75,7 +75,7 @@ public class SqliteUpsertGoldenSqlTests
         Assert.Single(chunks);
         var sql = SqliteHarness.Normalize(chunks[0].CommandText);
         // Insert payload now carries the flattened owned columns too (F1 fix):
-        // Code, Name, Active, Profile_DisplayName, Profile_VerifiedAt — 5 params per row.
+        // Code, Name, Active, Profile_DisplayName, Profile_VerifiedAt; 5 params per row.
         Assert.Contains("VALUES (@p0, @p1, @p2, @p3, @p4), (@p5, @p6, @p7, @p8, @p9)", sql);
     }
 
@@ -129,7 +129,7 @@ public class SqliteUpsertGoldenSqlTests
                     new Customer { Code = "C" }
                 })), new BulkExecuteOptions { MaxParametersPerCommand = 8 });
 
-        // 5 cols per row (Code, Name, Active + flattened Profile_DisplayName, Profile_VerifiedAt —
+        // 5 cols per row (Code, Name, Active + flattened Profile_DisplayName, Profile_VerifiedAt -
         // F1 fix) => 5>8/5 so capacity is 1 row per chunk: 3 chunks, 1 row each
         Assert.Equal(3, chunks.Count);
         Assert.Contains("VALUES (@p0", chunks[0].CommandText);

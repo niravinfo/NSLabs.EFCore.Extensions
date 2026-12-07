@@ -63,7 +63,7 @@ internal static class SqliteExecutor
         var transaction = database.CurrentTransaction?.GetDbTransaction();
         var shouldCloseConnection = false;
 
-        // Telemetry context — null when not observed (active ActivityListener required).
+        // Telemetry context; null when not observed (active ActivityListener required).
         // Null means defaults; StartChunkScope re-checks.
         var telemetryContext = TelemetryContext.Resolve(context, connection);
 

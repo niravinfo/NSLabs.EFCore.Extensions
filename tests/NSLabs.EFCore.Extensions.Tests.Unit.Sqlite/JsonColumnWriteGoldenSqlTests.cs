@@ -3,13 +3,13 @@ using NSLabs.EFCore.Extensions.Internal;
 namespace NSLabs.EFCore.Extensions.Tests.Unit.Sqlite;
 
 // Task 7 mirror of the SqlServer JsonColumnWriteGoldenSqlTests: JSON column writes on
-// SQLite — whole-document replacement and per-path json_set patches. Whole-document SET
+// SQLite; whole-document replacement and per-path json_set patches. Whole-document SET
 // serializes the POCO at bind time exactly like SQL Server; per-path SET folds all paths
 // of one container into a single nested json_set chain at the first path-Set's position
 // (inner = first Set), mirroring EF's own patch nesting.
 //
 // DELIBERATE provider divergence (note for Task 11 docs): with a SQL NULL value,
-// json_set stores JSON null at the path — it does NOT remove the member like SQL
+// json_set stores JSON null at the path; it does NOT remove the member like SQL
 // Server's JSON_MODIFY default mode does. This is provider-faithful: mirror SQLite's
 // own json_set semantics rather than emulating JSON_MODIFY's removal.
 public class JsonColumnWriteGoldenSqlTests
@@ -87,7 +87,7 @@ public class JsonColumnWriteGoldenSqlTests
                 .Set(x => x.Contact.City, "Austin")
                 .Set(x => x.Contact.ZipCode, 78701)));
 
-        // Inner = FIRST Set ($.City); user call order; one column position — matching
+        // Inner = FIRST Set ($.City); user call order; one column position; matching
         // the SQL Server golden's JSON_MODIFY nesting semantics exactly.
         Assert.Equal(
             "UPDATE \"Customers\" SET \"Contact\" = json_set(json_set(\"Contact\", '$.City', @p0), '$.ZipCode', @p1) " +
@@ -109,7 +109,7 @@ public class JsonColumnWriteGoldenSqlTests
                 .Set<string>(x => x.Contact.City, (string?)null)));
 
         // Documented SQLite semantics for the SQL NULL new value: json_set stores a
-        // JSON null at the path — it does NOT remove the member (JSON_MODIFY's default
+        // JSON null at the path; it does NOT remove the member (JSON_MODIFY's default
         // mode on SQL Server does). Deliberate, provider-faithful divergence.
         Assert.Equal(
             "UPDATE \"Customers\" SET \"Contact\" = json_set(\"Contact\", '$.City', @p0) " +
@@ -208,7 +208,7 @@ public class JsonColumnWriteGoldenSqlTests
         Assert.Single(chunks);
         var sql = SqliteHarness.Normalize(chunks[0].CommandText);
 
-        // SQLite upsert matched-update style: bare quoted columns, no target alias —
+        // SQLite upsert matched-update style: bare quoted columns, no target alias -
         // the container reference is plain "Contact", not [t].[Contact].
         // F1 fix: the INSERT payload also carries the flattened owned Profile columns
         // (Profile_DisplayName, Profile_VerifiedAt); the JSON container stays excluded.
@@ -231,7 +231,7 @@ public class JsonColumnWriteGoldenSqlTests
     {
         // SQLite emits one statement per operation; the planner counts each merged
         // path value as 1 parameter (op #0: 2 path values + 1 Where = 3). With
-        // MaxParametersPerCommand = 3 the operation fits exactly — proving planning
+        // MaxParametersPerCommand = 3 the operation fits exactly; proving planning
         // and emission agree on the merged chain's parameter cost.
         var options = new BulkExecuteOptions { MaxParametersPerCommand = 3 };
         var chunks = SqliteHarness.Generate(b =>

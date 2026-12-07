@@ -6,7 +6,7 @@ namespace NSLabs.EFCore.Extensions.Tests.Unit.Npgsql;
 // computed SET RHS and Where, via PostgreSQL's ->> text extraction over the owned-ToJson
 // jsonb container column. Typed (non-string) reads ARE cast: unlike SQLite's flexible
 // typing, "Contact"->>'ZipCode' yields text and a text = integer comparison errors in PG, so
-// the read is CAST("Contact"->>'ZipCode' AS integer) — mirroring both SQL Server's typed-
+// the read is CAST("Contact"->>'ZipCode' AS integer); mirroring both SQL Server's typed-
 // read cast and npgsql/efcore.pg's own typed extraction behavior (efcore.pg#3784).
 public class JsonColumnGoldenSqlTests
 {
@@ -98,7 +98,7 @@ public class JsonColumnGoldenSqlTests
             sql);
     }
 
-    // SQL three-valued logic — a bare "Contact"->>'City' = @null comparison is UNKNOWN for
+    // SQL three-valued logic; a bare "Contact"->>'City' = @null comparison is UNKNOWN for
     // every row and matches nothing; == null over a JSON read translates to IS NULL.
     [Fact]
     public void Json_null_equality_in_Where_is_IS_NULL()

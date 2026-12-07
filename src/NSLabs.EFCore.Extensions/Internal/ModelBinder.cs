@@ -34,7 +34,7 @@ internal static class ModelBinder
     /// A per-property, model-scoped pair of the compiled member getter and the provider
     /// converter. Resolved once per batch/plan and then applied per row, so the hot
     /// per-row path never touches metadata or annotation lookups (design doc: resolution
-    /// happens at translate time, once per operation — never per row).
+    /// happens at translate time, once per operation; never per row).
     /// Values are pure immutable delegates; no context or per-operation state.
     /// </summary>
     internal sealed record MemberAccessor(Func<object, object?> Getter, ValueConverter? Converter)
@@ -81,7 +81,7 @@ internal static class ModelBinder
     {
         /// <summary>
         /// Terminal scalar column property (ScalarColumn and Json-path targets); null for
-        /// whole-container targets — the container column has no <see cref="IProperty"/>
+        /// whole-container targets; the container column has no <see cref="IProperty"/>
         /// (Task 5 spike, EF 10.0.15/11.0.0), so it travels as <see cref="ContainerColumnName"/>.
         /// </summary>
         public IProperty? Property { get; init; }
@@ -193,7 +193,7 @@ internal static class ModelBinder
     // Whole-document JSON writes serialize the POCO at bind time, once per operation (never
     // per row). EF-parity choices (owned-ToJson documents, pinned by the Task 6 goldens and
     // recorded in the task report; README documentation lands in Task 11):
-    //   - member naming follows the CLR member name and [JsonPropertyName] attributes — the
+    //   - member naming follows the CLR member name and [JsonPropertyName] attributes; the
     //     same names EF's GetJsonPropertyName() honors (STJ reads the attribute natively);
     //   - null members are omitted: EF builds fresh documents with per-property JSON_MODIFY
     //     chains where a NULL new value removes the member, so omitted nulls round-trip the
@@ -507,10 +507,10 @@ internal static class ModelBinder
 
     /// <summary>
     /// Enumerates the flattened value columns an upsert INSERT payload must carry for models
-    /// with nested members: complex-type columns (e.g. Item.Details → Details_Street) and
-    /// table-splitting owned-entity columns (e.g. Customer.Profile → Profile_DisplayName),
-    /// in metadata declaration order. JSON-mapped containers (ToJson) are deliberately
-    /// EXCLUDED from insert payloads — inserting a serialized JSON document alongside the
+    /// with nested members: complex-type columns (e.g. Item.Details -> Details_Street) and
+    /// table-splitting owned-entity columns (e.g. Customer.Profile -> Profile_DisplayName),
+    /// in metadata declaration order. JSON-mapped containers (ToJson) are excluded
+    /// from insert payloads by design; inserting a serialized JSON document alongside the
     /// plain row values is a documented structural gap; a fresh insert whose JSON-mapped
     /// members are NOT NULL therefore surfaces the constraint error from the database
     /// (design doc: the DB surfaces constraint errors, no client-side fallbacks).
@@ -613,7 +613,7 @@ internal static class ModelBinder
         }
 
         // CLR-metadata-keyed static cache (permitted by the caching policy: MemberInfo keys,
-        // no EF model objects captured — same lifetime class as ExpressionEvaluatorCache).
+        // no EF model objects captured; same lifetime class as ExpressionEvaluatorCache).
         return _memberGetterCache.GetOrAdd(propertyInfo, static p =>
         {
             var instanceParam = Expression.Parameter(typeof(object), "container");

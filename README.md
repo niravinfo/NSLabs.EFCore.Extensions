@@ -92,7 +92,28 @@ Computed expressions support arithmetic (`+ - * / %`), string concatenation (`+`
 
 Computed `Set(...)` expressions and `Where(...)` reads honor the same nested model shapes EF Core queries do, on all three providers. Three tiers are supported.
 
-**Tier 1 — FK reference navigations in computed SET values.** The navigation renders as a correlated scalar subquery; multi-hop nests chain subqueries and composite FKs are AND-joined. Upsert matched-updates qualify the outer reference with the target alias (`[t]` on SQL Server, the quoted table name on PostgreSQL, bare table columns on SQLite):
+Mixed tiers compose in one batch like any other operations:
+
+```csharp
+IBulkBatch batch = db.CreateBulkBatch();
+
+// flattened (complex type): read and write ordinary columns of the same row
+batch.Update<Item>(op => op.Where(x => x.Details.City == "Portland")
+                           .Set(x => x.Details.Zone, 3));
+
+// FK navigation: computed value from a correlated subquery
+batch.Update<Item>(op => op.Where(x => x.Id == 6)
+                           .Set(x => x.Key3, x => (int)x.Order.Amount));
+
+// JSON container: per-path patch on matched rows, plain insert otherwise
+batch.Upsert<Customer>(u => u.MatchOn(x => x.Id)
+                             .Update(x => x.Contact.City, "Austin")
+                             .Insert(new Customer { Id = 7, Code = "C7", Name = "N" }));
+
+var result = await batch.ExecuteAsync(ct);
+```
+
+**Tier 1: FK reference navigations in computed SET values.** The navigation renders as a correlated scalar subquery; multi-hop nests chain subqueries and composite FKs are AND-joined. Upsert matched-updates qualify the outer reference with the target alias (`[t]` on SQL Server, the quoted table name on PostgreSQL, bare table columns on SQLite):
 
 ```csharp
 // SQL Server: SET [Key3] = (SELECT [n0].[Amount] FROM [Orders] AS [n0] WHERE [n0].[OrderNo] = [Items].[OrderNo])
@@ -102,7 +123,7 @@ b.Update<Item>(op => op.Where(x => x.Id == 6)
 
 Not supported (throws): navigation reads inside `Where(...)` (filtered joins are not generated), a `Set` whose **target** goes through a navigation (bulk targets are root-table only), and collection navigations anywhere (the exception names "collection navigation").
 
-**Tier 2 — flattened nested members (complex types and owned/table-split entities).** `Where(...)` reads, SET right-hand values and SET targets all map to ordinary columns of the same row:
+**Tier 2: flattened nested members (complex types and owned/table-split entities).** `Where(...)` reads, SET right-hand values and SET targets all map to ordinary columns of the same row:
 
 ```csharp
 b.Update<Item>(op => op.Where(x => x.Details.City == "Portland")
@@ -112,14 +133,44 @@ b.Update<Item>(op => op.Where(x => x.Details.City == "Portland")
 
 Upsert `Insert` payloads carry the flattened value columns read from the instance (a null container instance binds a NULL parameter; the database enforces NOT NULL).
 
-**Tier 3 — JSON-mapped nested objects (`ToJson()`).**
+**Tier 3: JSON-mapped nested objects (`ToJson()`).**
 
-- **Reads** in SET right-hand values and `Where(...)` (including `== null` / `!= null` → `IS [NOT] NULL`) go through the provider's JSON functions: SQL Server `JSON_VALUE([Contact], '$.City')`, SQLite `json_extract("Contact", '$.City')`, PostgreSQL `"Contact"->>'City'`.
-- **Whole-document writes**: `Set(x => x.Contact, capturedPoco)` serializes the POCO at bind time into one JSON string parameter and replaces the container column. Serializer: System.Text.Json with null members omitted (when writing), default naming, and `[JsonPropertyName]` attributes honored. EF fluent JSON rename configuration (`HasJsonProperty`-style) is **not** honored by the serializer — prefer `[JsonPropertyName]` for renamed members.
+- **Reads** in SET right-hand values and `Where(...)` (including `== null` / `!= null` -> `IS [NOT] NULL`) go through the provider's JSON functions: SQL Server `JSON_VALUE([Contact], '$.City')`, SQLite `json_extract("Contact", '$.City')`, PostgreSQL `"Contact"->>'City'`.
+- **Whole-document writes**: `Set(x => x.Contact, capturedPoco)` serializes the POCO at bind time into one JSON string parameter and replaces the container column. Serializer: System.Text.Json with null members omitted (when writing), default naming, and `[JsonPropertyName]` attributes honored. EF fluent JSON rename configuration (`HasJsonProperty`-style) is **not** honored by the serializer; prefer `[JsonPropertyName]` for renamed members.
 - **Per-path patches**: `Set(x => x.Contact.City, "Austin")` patches one member. Distinct paths into the same container merge into **one nested patch chain** in user call order (innermost call first): `SET [Contact] = JSON_MODIFY(JSON_MODIFY([Contact], '$.City', @p0), '$.ZipCode', @p1)`. Computed SET values compose as the patch's new-value argument. The same path twice throws, and a whole-document Set plus a path Set on the same container in one operation throws in both orderings.
-- **Upsert**: matched updates carry JSON patches fine; the upsert **INSERT** payload cannot carry JSON containers yet (there is no container property in EF's metadata) — freshly inserted rows simply get no JSON document and any NOT NULL constraint surfaces from the database.
+- **Upsert**: matched updates carry JSON patches fine; the upsert **INSERT** payload cannot carry JSON containers yet (there is no container property in EF's metadata); freshly inserted rows simply get no JSON document and any NOT NULL constraint surfaces from the database.
 
-**Null path-patch values differ per provider — a porting hazard:**
+All three tiers at work on a JSON-mapped `Customer.Contact`:
+
+```csharp
+// reads: JSON functions plug into Where(...) and computed SET values
+b.Update<Customer>(op => op.Where(x => x.Contact.City == "Portland")
+                           .Set(x => x.Name, x => x.Contact.Email.ToUpper()));
+// SQL Server: WHERE JSON_VALUE([Contact], '$.City') = @p0
+//             SET [Name] = UPPER(JSON_VALUE([Contact], '$.Email'))
+
+// whole-document write: the POCO is serialized at bind time into one JSON parameter
+ContactInfo captured = new() { Email = "n@a.pt", City = "Austin", ZipCode = 78701 };
+b.Update<Customer>(op => op.Where(x => x.Id == 5).Set(x => x.Contact, captured));
+
+// per-path patches into the same container merge into one nested chain
+b.Update<Customer>(op => op.Where(x => x.Id == 5)
+                           .Set(x => x.Contact.City, "Austin")
+                           .Set(x => x.Contact.ZipCode, 78701));
+// SQL Server: SET [Contact] = JSON_MODIFY(JSON_MODIFY([Contact], '$.City', @p0), '$.ZipCode', @p1)
+
+// null reads translate to IS [NOT] NULL
+b.Update<Customer>(op => op.Where(x => x.Contact.City == null)
+                           .Set(x => x.Name, "no city"));
+// SQL Server: WHERE JSON_VALUE([Contact], '$.City') IS NULL
+
+// upsert: JSON patch on the matched row; the insert carries no JSON document
+b.Upsert<Customer>(u => u.MatchOn(x => x.Id)
+                          .Update(x => x.Contact.City, "Austin")
+                          .Insert(new Customer { Id = 5, Code = "C5", Name = "New" }));
+```
+
+**Null path-patch values differ per provider: a porting hazard:**
 
 | Provider | Patch function | `Set(path, null)` result |
 |---|---|---|
@@ -131,9 +182,9 @@ Code written against SQL Server will silently wipe whole documents on PostgreSQL
 
 **Null semantics generally.** An unmatched optional navigation yields SQL `NULL` (the subquery returns no row); a JSON path over a missing key follows the provider function's semantics; constraint violations (e.g. writing NULL into a NOT NULL column) are surfaced by the database, never normalized client-side.
 
-**Long-running applications.** All caches whose keys or values hold EF model metadata are stored as runtime annotations on the model objects themselves, so cache lifetime equals model lifetime — transient models are never retained by this library (verified by a GC-longevity test in CI). Note a separate EF Core behavior: EF itself pins one internal service provider per distinct `DbContextOptions` forever unless you call `.EnableServiceProviderCaching(false)`; that retention is EF's, not this library's. CLR-metadata-keyed caches (compiled expression evaluation) use ordinary static dictionaries whose keys live for the assembly lifetime.
+**Long-running applications.** All caches whose keys or values hold EF model metadata are stored as runtime annotations on the model objects themselves, so cache lifetime equals model lifetime; transient models are never retained by this library (verified by a GC-longevity test in CI). Note a separate EF Core behavior: EF itself pins one internal service provider per distinct `DbContextOptions` forever unless you call `.EnableServiceProviderCaching(false)`; that retention is EF's, not this library's. CLR-metadata-keyed caches (compiled expression evaluation) use ordinary static dictionaries whose keys live for the assembly lifetime.
 
-**Known edges.** TPH (table-per-hierarchy) derived-type flattened members are under-enumerated in upsert insert payloads when binding resolves against a sibling/base type — flattened columns of derived types may not all be inserted. Nested whole sub-document targets (`Set(x => x.Contact.Nested, obj)` where `Nested` is a complex member inside the container) are rejected with a clear message (a raw JSON string without a `JSON_QUERY` wrapper would not round-trip); scalar members inside containers keep working per-path.
+**Known edges.** TPH (table-per-hierarchy) derived-type flattened members are under-enumerated in upsert insert payloads when binding resolves against a sibling/base type; flattened columns of derived types may not all be inserted. Nested whole sub-document targets (`Set(x => x.Contact.Nested, obj)` where `Nested` is a complex member inside the container) are rejected with a clear message (a raw JSON string without a `JSON_QUERY` wrapper would not round-trip); scalar members inside containers keep working per-path.
 
 ### Deferred builder
 

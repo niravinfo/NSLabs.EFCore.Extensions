@@ -4,14 +4,14 @@ namespace NSLabs.EFCore.Extensions.Internal;
 
 // Shared, provider-neutral building blocks for large `IN`-list support
 // (docs/DESIGN.md "Large IN lists"). This file must never contain provider
-// dialect — no OPENJSON/ANY/json_each text, no WITH types, no per-provider
+// dialect; no OPENJSON/ANY/json_each text, no WITH types, no per-provider
 // thresholds. Each provider owns its dialect next to its generator and calls
 // into these pure functions. Counting and emission use identical inputs, so
 // chunk plans and emitted params agree by construction.
 internal static class LargeListHelper
 {
     // Number of list elements that occupy a parameter. Nulls are stripped before
-    // counting (§4.1) — they cost 0 params on either path.
+    // counting (§4.1); they cost 0 params on either path.
     public static int NonNullCount(IReadOnlyList<object?> values)
     {
         var count = 0;
@@ -47,7 +47,7 @@ internal static class LargeListHelper
     }
 
     // v1: byte[]-element lists (List<byte[]> vs varbinary) stay on the multi-param
-    // route — System.Text.Json would base64 them, which does not round-trip through
+    // route; System.Text.Json would base64 them, which does not round-trip through
     // a typed single-param shape. Element type follows the first-non-null rule.
     public static bool IsByteArrayElementList(IReadOnlyList<object?> values)
     {
@@ -156,7 +156,7 @@ internal static class LargeListHelper
         return total;
     }
 
-    // JSON payload over provider-converted, non-null values. System.Text.Json —
+    // JSON payload over provider-converted, non-null values. System.Text.Json -
     // never hand-rolled: culture-invariant numerics, correct string escaping,
     // ISO-8601 dates (§4.2). Null never reaches the serializer (stripped per §4.1).
     public static string BuildJsonArray(IReadOnlyList<object?> nonNulls)

@@ -6,9 +6,9 @@ namespace NSLabs.EFCore.Extensions.Tests.Integration.SqlServer;
 
 /// <summary>
 /// Execution tier for nested computed SET (Task 10): FK reference navigations in SET RHS,
-/// flattened complex/owned members, and JSON container writes — 7 scenarios against a real
+/// flattened complex/owned members, and JSON container writes; 7 scenarios against a real
 /// SQL Server via Testcontainers. Golden-SQL unit tests pin emission; these prove execution.
-/// Provider semantics are asserted, not worked around: decimal→int implicit truncation,
+/// Provider semantics are asserted, not worked around: decimal->int implicit truncation,
 /// unmatched optional navigation surfacing as SQL NULL (NOT NULL violation on write),
 /// JSON_MODIFY patch results.
 /// </summary>
@@ -38,7 +38,7 @@ public class NestedComputedSetExecutionTests : SqlServerTestBase
 
         await using var verify = Fixture.CreateContext();
         // The correlated subquery returns 42.5 (decimal); assigning it to the int column
-        // uses SQL Server's implicit decimal→int conversion, which truncates to 42.
+        // uses SQL Server's implicit decimal->int conversion, which truncates to 42.
         Assert.Equal(42, (await verify.Items.AsNoTracking().SingleAsync(x => x.Id == id)).Key3);
     }
 

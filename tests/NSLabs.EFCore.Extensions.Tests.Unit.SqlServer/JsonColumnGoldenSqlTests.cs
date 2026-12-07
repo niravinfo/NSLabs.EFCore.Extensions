@@ -32,7 +32,7 @@ public class JsonColumnGoldenSqlTests
     }
 
     // Ruling: the brief wanted the cast read as a SET RHS, but Set<TValue> is type-checked
-    // and Customer (the JSON-owning entity) has no writable non-key int column — the store-
+    // and Customer (the JSON-owning entity) has no writable non-key int column; the store-
     // generated Id is rejected by the binder. The cast decision lives in one emitter branch
     // shared by SET and Where, so the golden pins it from a Where (exactly EF's own shape).
     [Fact]
@@ -44,7 +44,7 @@ public class JsonColumnGoldenSqlTests
                 .Set(x => x.Name, "z")));
 
         // EF parity (spike): a typed (non-string) JSON member reads via
-        // CAST(JSON_VALUE(...) AS int) — the store type EF maps for the CLR type.
+        // CAST(JSON_VALUE(...) AS int); the store type EF maps for the CLR type.
         Assert.Equal(
             "DECLARE @rc0 int; " +
             "UPDATE [Customers] SET [Name] = @p0 " +

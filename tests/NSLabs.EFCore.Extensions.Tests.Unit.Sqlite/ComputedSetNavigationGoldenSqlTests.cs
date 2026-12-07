@@ -178,7 +178,7 @@ public class ComputedSetNavigationGoldenSqlTests
     {
         // SQLite emits one statement per operation; the planner still throws when a single
         // operation exceeds the budget. With MaxParametersPerCommand=3, three nav UPDATEs
-        // (1 param each — the nav contributes 0) all generate instead of throwing.
+        // (1 param each; the nav contributes 0) all generate instead of throwing.
         var chunks = SqliteHarness.Generate(b =>
         {
             for (var i = 0; i < 3; i++)

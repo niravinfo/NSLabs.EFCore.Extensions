@@ -10,7 +10,7 @@ namespace NSLabs.EFCore.Extensions.Internal;
 /// Binding an entity-row batch used to rewrite the match lambda <em>per row</em>:
 /// an <see cref="ExpressionVisitor"/> traversal, a fresh constant, a fresh lambda, then a
 /// full <see cref="LinqPredicateTranslator"/> pass that re-resolved every mapped property
-/// through EF's model via <c>FindProperty</c> — for every row. The predicate's shape is
+/// through EF's model via <c>FindProperty</c>; for every row. The predicate's shape is
 /// identical for every row, so all of that is hoisted here and computed once per batch:
 /// properties are resolved to <see cref="IProperty"/> and the And/Or tree is fixed. Per row
 /// only the values are read and wrapped, which is where the remaining cost lives.
@@ -18,7 +18,7 @@ namespace NSLabs.EFCore.Extensions.Internal;
 /// <remarks>
 /// <b>Correctness contract.</b> <see cref="TryCreate"/> returns <see langword="null"/> for
 /// every shape it does not fully model, and the caller then falls back to the original
-/// per-row rewrite. An unrecognised — or invalid — predicate therefore still produces
+/// per-row rewrite. An unrecognised; or invalid; predicate therefore still produces
 /// exactly what <see cref="LinqPredicateTranslator"/> produces, including its exceptions:
 /// the plan never has to reproduce a diagnostic, only a successful translation.
 /// EntityRowMatchPlanTests pins this by differentially comparing plan output

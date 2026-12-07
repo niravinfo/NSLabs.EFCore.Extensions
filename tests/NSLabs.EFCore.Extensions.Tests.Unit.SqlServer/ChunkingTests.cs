@@ -79,7 +79,7 @@ public class ChunkingTests
                 })),
             new BulkExecuteOptions { MaxParametersPerCommand = 8 });
 
-        // F1 fix: 5 params per row (Code, Name, Active + flattened Profile columns) —
+        // F1 fix: 5 params per row (Code, Name, Active + flattened Profile columns) -
         // budget 8 fits one row per chunk, so three chunks.
         Assert.Equal(3, chunks.Count);
 

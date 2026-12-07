@@ -77,7 +77,7 @@ public class ComputedSetNavigationGoldenSqlTests
 
         // PG DO UPDATE matches this generator's convention of qualifying target columns as
         // the quoted table name ("Table"."Col"), so the correlated outer reference is
-        // "Items"."OrderNo" — not SQL Server's [t] alias, not SQLite's bare column.
+        // "Items"."OrderNo"; not SQL Server's [t] alias, not SQLite's bare column.
         Assert.Contains(
             "ON CONFLICT (\"Id\") DO UPDATE SET \"Key3\" = " +
             "(SELECT \"n0\".\"Amount\" FROM \"Orders\" AS \"n0\" WHERE \"n0\".\"OrderNo\" = \"Items\".\"OrderNo\")",
@@ -178,7 +178,7 @@ public class ComputedSetNavigationGoldenSqlTests
     {
         // Npgsql emits one statement per operation; the planner still throws when a single
         // operation exceeds the budget. With MaxParametersPerCommand=3, three nav UPDATEs
-        // (1 param each — the nav contributes 0) all generate instead of throwing.
+        // (1 param each; the nav contributes 0) all generate instead of throwing.
         var chunks = NpgsqlHarness.Generate(b =>
         {
             for (var i = 0; i < 3; i++)

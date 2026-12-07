@@ -304,7 +304,7 @@ internal static class LinqPredicateTranslator
             // Static form: Enumerable.Contains<T>(IEnumerable<T> source, T item),
             // MemoryExtensions.Contains<T>(ReadOnlySpan<T>, T), or its 3-arg overload
             // with an IEqualityComparer<T> (which the compiler picks for some element
-            // types, e.g. enums — verified via expression dump).
+            // types, e.g. enums; verified via expression dump).
             if (call.Object is null && (call.Arguments.Count == 2 || call.Arguments.Count == 3))
             {
                 if (call.Arguments.Count == 3 && !IsDefaultEqualityComparer(call))
@@ -338,7 +338,7 @@ internal static class LinqPredicateTranslator
 
     // The Contains item side is a bare member access in the common case, but a nullable
     // element type against a non-nullable column (List<int?> vs int PK) compiles to
-    // Convert(x.Member) — a lifted no-op the translator must see through so the
+    // Convert(x.Member); a lifted no-op the translator must see through so the
     // §4.1 null-drop rule for non-nullable columns is reachable. The reverse
     // (List<int> vs int? member) does not compile, so no other shape can occur.
     private static MemberExpression? UnwrapItemMember(Expression expression, ParameterExpression entityParameter)
@@ -379,8 +379,8 @@ internal static class LinqPredicateTranslator
 
     private static string EscapeLike(string pattern)
     {
-        // EF Core pattern: single-pass StringBuilderCache vs 3x Replace (3 string allocs) — for string.Contains/StartsWith/EndsWith LIKE
-        // Fast-path: no special chars → return original (no alloc) — EF Core SearchValues pattern manual
+        // EF Core pattern: single-pass StringBuilderCache vs 3x Replace (3 string allocs); for string.Contains/StartsWith/EndsWith LIKE
+        // Fast-path: no special chars -> return original (no alloc); EF Core SearchValues pattern manual
         if (pattern.IndexOf('[') < 0 && pattern.IndexOf('%') < 0 && pattern.IndexOf('_') < 0)
         {
             return pattern;
@@ -416,7 +416,7 @@ internal static class LinqPredicateTranslator
             _ => false
         };
 
-    // EF Core pattern: manual loop vs LINQ Any(predicate) closure alloc — hot path per predicate node
+    // EF Core pattern: manual loop vs LINQ Any(predicate) closure alloc; hot path per predicate node
     private static bool ReferencesEntityCall(MethodCallExpression call, ParameterExpression entityParameter)
     {
         if (call.Object is { } target && ReferencesEntity(target, entityParameter))

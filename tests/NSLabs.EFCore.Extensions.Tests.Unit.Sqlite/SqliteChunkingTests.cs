@@ -41,7 +41,7 @@ public class SqliteChunkingTests
                 new Customer { Code = "C" }
             })), new BulkExecuteOptions { MaxParametersPerCommand = 6 });
 
-        // 5 cols per row (code, name, active + flattened Profile columns — F1 fix), max 6
+        // 5 cols per row (code, name, active + flattened Profile columns; F1 fix), max 6
         // => 1 row per chunk => 3 chunks
         Assert.Equal(3, chunks.Count);
         Assert.All(chunks, c => Assert.True(c.Parameters.Count <= 6));

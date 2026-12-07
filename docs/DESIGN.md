@@ -36,7 +36,7 @@ earlier ones, matching the behavior of sending them one by one without the extra
 
 | Tool | Gap vs requirement |
 |---|---|
-| `ExecuteUpdateAsync` | 1 filter + 1 payload per call → N round trips |
+| `ExecuteUpdateAsync` | 1 filter + 1 payload per call -> N round trips |
 | FlexLabs.Upsert | 1 op per call; no arbitrary-filter updates |
 | EFCore.BulkExtensions | PK-only matching for updates; loads data first in some modes |
 | linq2db `MergeInto` | Good upsert, but one source-set per call |
@@ -178,7 +178,7 @@ option builds on this.
 - Transaction: caller-managed via `Database.BeginTransactionAsync()` for all-or-nothing; there is no implicit transaction (see `README.md#transactions`)
 - `throwIfZeroAffected` per-operation verification (rolls back only inside an ambient transaction)
 - Command timeout
-- Per-`DbContext` defaults via `UseBulkExecute(...)` (`IDbContextOptionsExtension`); explicit per-call `BulkExecuteOptions` object fully replaces them. Unconfigured → factory defaults (`MaxParametersPerCommand=2000`, `ThrowIfZeroAffected=false`, `CommandTimeout=null`).
+- Per-`DbContext` defaults via `UseBulkExecute(...)` (`IDbContextOptionsExtension`); explicit per-call `BulkExecuteOptions` object fully replaces them. Unconfigured -> factory defaults (`MaxParametersPerCommand=2000`, `ThrowIfZeroAffected=false`, `CommandTimeout=null`).
 
 ---
 
@@ -266,8 +266,8 @@ correctness never depends on them. An overflow backstop converts every convertib
 Nulls (EF10-exact): strip from every payload; branch iff `hasNull && columnNullable`
 (`(FAST OR col IS NULL)`; negated `NOT FAST AND col IS NOT NULL`, or
 `NOT FAST OR col IS NULL` when null-free); drop silently vs non-null columns;
-all-null → `IS NULL`/`IS NOT NULL` (0 params); empty → `1=0`/`1=1`.
-Negation distributes (`SqlNotNode(SqlInNode)` only, never a `NOT (…)` wrapper);
+all-null -> `IS NULL`/`IS NOT NULL` (0 params); empty -> `1=0`/`1=1`.
+Negation distributes (`SqlNotNode(SqlInNode)` only, never a `NOT (...)` wrapper);
 `OR`-expansions are parenthesized (parts AND-join bare).
 
 Counting contract: fast = 1, slow = non-null count, empty/all-null = 0.
@@ -276,7 +276,7 @@ construction. Core carries no provider dialect: neutral plumbing
 in core `LargeListHelper`, dialect beside each generator (`SqlServerLargeList`,
 `NpgsqlLargeList`; SQLite needs none beyond SQL text).
 
-Deliberate EF10 deviations (all produce the same results): parameterized `IN (@p…)`
+Deliberate EF10 deviations (all produce the same results): parameterized `IN (@p...)`
 for small lists (never inline constants, so queries stay injection-proof and budgets
 remain countable); `WITH` whenever the converted type is known exactly and untyped
 `OPENJSON` otherwise (`WITH` describes the converted domain); no padding;
@@ -315,7 +315,7 @@ Source becomes subselect when guards present.
 - Fallback pair for odd cases: `UPDATE ...; INSERT ... SELECT ... WHERE NOT EXISTS(...)`
   in one transaction when wrapped (race-safety caveats documented).
 
-Guard-false semantics: row exists → leave untouched (correct).
+Guard-false semantics: row exists -> leave untouched (correct).
 
 ---
 
@@ -377,7 +377,7 @@ samples/
 
 ---
 
-## 9. Appendix — nested computed SET (navigations, flattened, JSON) — implemented
+## 9. Appendix: nested computed SET (navigations, flattened, JSON) - implemented
 
 Branch `feat/computed-set-navigations` (2026-12-06, issue niravinfo/notes#32). User-facing
 behavior and limitations are documented in `README.md` ("Nested computed SET"); this
@@ -407,8 +407,8 @@ is additionally pinned by golden-SQL tests. Identical on both versions:
 
 ### 9.2 Cache-lifetime policy (implemented)
 
-Binding constraint (the design spec's "Caching & lifetime" section): caches keyed by — or
-holding values referencing — EF model metadata must never outlive the model.
+Binding constraint (the design spec's "Caching & lifetime" section): caches keyed by, or
+holding values referencing, EF model metadata must never outlive the model.
 
 - **Storage**: every metadata-keyed cache is a **runtime annotation on the metadata
   object** (namespaced prefix `NSLabs.EFCore.Extensions:`), so cache lifetime equals model
@@ -426,7 +426,7 @@ holding values referencing — EF model metadata must never outlive the model.
   every cache, drops all references, forces GC, and asserts every `WeakReference` probe is
   dead. The test was proven sensitive by failing against the pre-retrofit implementation
   (stash control experiment).
-- **Honest boundary — EF's own retention**: EF Core 10/11 pins one internal service
+- **Honest boundary: EF's own retention**: EF Core 10/11 pins one internal service
   provider per **distinct `DbContextOptions`** in a static `ServiceProviderCache`, forever
   (reproduced with a plain EF scratch app, zero NSLabs code). That retention is EF's, not
   this library's; the GC test therefore uses `.EnableServiceProviderCaching(false)` so only
@@ -450,7 +450,7 @@ SET [Contact] =                   SET "Contact" =                           SET 
     '$.ZipCode', @p1)                  '$.ZipCode', @p1)                           '{ZipCode}', to_jsonb(@p1))
 ```
 
-- **PostgreSQL patch values** use `to_jsonb(@p)`, not `@p::jsonb` — a scalar string
+- **PostgreSQL patch values** use `to_jsonb(@p)`, not `@p::jsonb`; a scalar string
   `'Austin'::jsonb` errors (not valid JSON), while `to_jsonb` produces the correct JSON
   scalar. EF's own provider has no per-path patch translation to mirror (it always writes
   whole jsonb columns), so `to_jsonb` is the semantic requirement.
@@ -462,7 +462,7 @@ SET [Contact] =                   SET "Contact" =                           SET 
 - **Null patch values diverge provider-faithfully** (documented in README as a porting
   hazard): SQL Server `JSON_MODIFY` lax mode **removes the member** (EF parity,
   dotnet/efcore#33392); SQLite `json_set` stores a **JSON null**; PostgreSQL `jsonb_set`
-  is STRICT — NULL ON NULL INPUT — so a NULL value **NULLs the entire document column**
+  is STRICT (NULL ON NULL INPUT), so a NULL value **NULLs the entire document column**
   (PG bug #13961). An early-throw option for PostgreSQL null path-writes is a possible
   future hardening.
 - **Typed (non-string) reads**: SQL Server wraps with `CAST(JSON_VALUE(...) AS {store
@@ -483,15 +483,15 @@ matched updates also write flattened columns back (EF-parity full-row semantics)
 
 Boundaries:
 
-- **JSON containers are excluded from INSERT payloads** — a fresh insert whose
+- **JSON containers are excluded from INSERT payloads**; a fresh insert whose
   JSON-mapped members are NOT NULL surfaces the constraint from the database, while
   matched updates carry patches fine. This is structural: EF exposes no container
   `IProperty` to enumerate (see 9.1).
 - **TPH edge (known limitation)**: flattened members declared on TPH *derived* types are
-  under-enumerated when binding resolves against a sibling/base type — derived-type
+  under-enumerated when binding resolves against a sibling/base type; derived-type
   flattened columns may not all be inserted. Documented limitation; a unit-test pin is a
   candidate follow-up.
-- A null container instance on the POCO binds a NULL parameter — no client-side default;
+- A null container instance on the POCO binds a NULL parameter; no client-side default;
   the database enforces NOT NULL.
 
 ### 9.5 Strategy B superseded for this feature

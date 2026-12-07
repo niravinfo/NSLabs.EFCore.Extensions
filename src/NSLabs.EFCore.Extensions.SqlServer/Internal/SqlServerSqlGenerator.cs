@@ -11,7 +11,7 @@ internal static class SqlServerSqlGenerator
     private const string SourceAlias = "s";
 
     // Large-IN mark (docs/DESIGN.md "Large IN lists"): lists above this many non-null
-    // values use the single-param OPENJSON path. Internal const in v1 — no public option.
+    // values use the single-param OPENJSON path. Internal const in v1; no public option.
     internal const int LargeListThreshold = 100;
 
     public static IReadOnlyList<SqlChunkPlan> Generate(IReadOnlyList<BoundOperation> operations, int maxParametersPerCommand, int sqlServerCompatibilityLevel = 150)
@@ -93,7 +93,7 @@ internal static class SqlServerSqlGenerator
         var guardOverBudget =
             LargeListHelper.SlowGuardUnitTotal(spec.Guard, operation.Assignments, perRowCost) > maxParametersPerCommand;
 
-        // EF Core pattern: manual loop vs LINQ Sum — avoids enumerator alloc in hot ExpandUpsert
+        // EF Core pattern: manual loop vs LINQ Sum; avoids enumerator alloc in hot ExpandUpsert
         var fixedCost = CountDecidedNode(spec.Guard, guardOverBudget);
         for (var i = 0; i < operation.Assignments.Count; i++)
         {
@@ -156,7 +156,7 @@ internal static class SqlServerSqlGenerator
         }
 
         var emitter = new ParameterEmitter(Math.Max(estimatedParamCount, 4), sqlServerCompatibilityLevel);
-        // EF Core pattern: StringBuilderCache (ThreadStatic pooling, max 1024) — reduces Gen0 per BuildChunk in hot loops
+        // EF Core pattern: StringBuilderCache (ThreadStatic pooling, max 1024); reduces Gen0 per BuildChunk in hot loops
         var sql = StringBuilderCache.Acquire(256 + (units.Count * 180) + (distinctIndices.Count * 32));
 
         try
@@ -301,7 +301,7 @@ internal static class SqlServerSqlGenerator
             sql.Append(')');
         }
 
-        // EF Core pattern: manual loop vs Select+ToArray+string.Join — avoids 2 allocs per MERGE
+        // EF Core pattern: manual loop vs Select+ToArray+string.Join; avoids 2 allocs per MERGE
         sql.Append(") AS [")
             .Append(SourceAlias)
             .Append("] (");
@@ -384,7 +384,7 @@ internal static class SqlServerSqlGenerator
             return;
         }
 
-        // EF Core pattern: manual loop vs string.Join + Select — avoids LINQ alloc per UPDATE/DELETE
+        // EF Core pattern: manual loop vs string.Join + Select; avoids LINQ alloc per UPDATE/DELETE
         for (var i = 0; i < operation.PredicateParts.Count; i++)
         {
             if (i > 0)
@@ -402,7 +402,7 @@ internal static class SqlServerSqlGenerator
     // writes are ordinary column assignments whose value is the bind-time serialized document.
     // Plain-column statements take exactly the branches they took before (same column quoting,
     // same value emission, same parameter order), so non-JSON goldens stay byte-identical.
-    // Emission consumes one parameter per path value — the planners already count each
+    // Emission consumes one parameter per path value; the planners already count each
     // path assignment as 1, so chunk boundaries and emitted @pK agree by construction.
     private static void EmitAssignments(
         ParameterEmitter emitter,
@@ -478,7 +478,7 @@ internal static class SqlServerSqlGenerator
         }
 
         // One JSON_MODIFY wrapper per patch; the (alias-qualified) container column is the
-        // innermost expression, so the FIRST Set lands innermost — EF's own nesting shape.
+        // innermost expression, so the FIRST Set lands innermost; EF's own nesting shape.
         for (var i = 0; i < patchCount; i++)
         {
             sql.Append("JSON_MODIFY(");
@@ -512,7 +512,7 @@ internal static class SqlServerSqlGenerator
     }
 
     // Fast-aware total: IN nodes cost 1 on the fast path, nonNullCount otherwise
-    // (shared LargeListHelper rule — same pure rule the emitter uses, so plans and params agree).
+    // (shared LargeListHelper rule; same pure rule the emitter uses, so plans and params agree).
     private static int CountDecidedTotal(BoundOperation operation, bool opOverBudget)
     {
         // EF Core pattern: manual loop vs LINQ Sum
@@ -581,7 +581,7 @@ internal static class SqlServerSqlGenerator
     }
 
     // OpOverBudget/GuardOverBudget ride along so the emitter reuses the exact decisions
-    // counting made (pure functions of the same inputs — agreement by construction).
+    // counting made (pure functions of the same inputs; agreement by construction).
     // For upsert units both flags carry the guard-unit decision; assignments never
     // contain IN nodes, so either flag would agree for them.
     private readonly record struct PendingUnit(
@@ -652,7 +652,7 @@ internal static class SqlServerSqlGenerator
             }
         }
 
-        // P4: direct emission — every branch appends into the chunk's StringBuilder instead of
+        // P4: direct emission; every branch appends into the chunk's StringBuilder instead of
         // building an intermediate expression string. Emission order is unchanged, so parameter
         // numbering (@p0, @p1, ...) and generated SQL stay byte-identical.
         public void Emit(StringBuilder sql, SqlNode node, IEntityType entityType, string? alias = null)
@@ -887,12 +887,12 @@ internal static class SqlServerSqlGenerator
         private static string WithAlias(string? alias) => alias is null ? "" : $"[{alias}].";
 
         // Emits the argument at a fixed position (extra arguments are ignored, a missing one
-        // throws the same index exception the string-returning emitter threw) — matches the
+        // throws the same index exception the string-returning emitter threw); matches the
         // pre-P4 fixed-arity emission exactly.
         private void EmitArg(StringBuilder sql, SqlMethodCallNode method, int index, IEntityType entityType, string? alias)
             => Emit(sql, method.Args[index], entityType, alias);
 
-        // Emits every argument joined with ", " — for arities already pinned by a `when` guard.
+        // Emits every argument joined with ", "; for arities already pinned by a `when` guard.
         private void EmitArgs(StringBuilder sql, SqlMethodCallNode method, IEntityType entityType, string? alias)
         {
             for (var i = 0; i < method.Args.Count; i++)
@@ -945,7 +945,7 @@ internal static class SqlServerSqlGenerator
 
         private void EmitMethod(StringBuilder sql, SqlMethodCallNode method, IEntityType entityType, string? alias)
         {
-            // EF Core pattern: switch with manual string building — avoids LINQ in CONCAT
+            // EF Core pattern: switch with manual string building; avoids LINQ in CONCAT
             switch (method.Method)
             {
                 case "UPPER":
@@ -1005,7 +1005,7 @@ internal static class SqlServerSqlGenerator
                     break;
 
                 case "CONCAT":
-                    // Manual loop vs string.Join + Select — preserves Emit side-effects order
+                    // Manual loop vs string.Join + Select; preserves Emit side-effects order
                     sql.Append("CONCAT(");
                     EmitArgs(sql, method, entityType, alias);
                     sql.Append(')');
@@ -1049,7 +1049,7 @@ internal static class SqlServerSqlGenerator
         private void EmitLeastGreatest(StringBuilder sql, SqlMethodCallNode method, IEntityType entityType, string? alias)
         {
             // LEAST/GREATEST require SQL Server 2022 (compatibility level 160+), mirroring EF Core.
-            // No CASE WHEN fallback: LEAST ignores NULLs while CASE WHEN takes the ELSE branch —
+            // No CASE WHEN fallback: LEAST ignores NULLs while CASE WHEN takes the ELSE branch -
             // fail fast instead of silently changing semantics.
             if (_compatibilityLevel < 160)
             {
@@ -1164,7 +1164,7 @@ internal static class SqlServerSqlGenerator
 
             if (!UseFastIn(inNode, nonNulls.Count))
             {
-                // EF Core pattern: manual loop vs string.Join+Select — avoids enumerator alloc for IN lists
+                // EF Core pattern: manual loop vs string.Join+Select; avoids enumerator alloc for IN lists
                 sql.Append(col).Append(" IN (");
                 for (var i = 0; i < nonNulls.Count; i++)
                 {
@@ -1190,7 +1190,7 @@ internal static class SqlServerSqlGenerator
         }
 
         // Single-param OPENJSON predicate. Typed WITH when the converted domain is
-        // exactly known; untyped default-schema fallback (`[v].[value]`) otherwise —
+        // exactly known; untyped default-schema fallback (`[v].[value]`) otherwise -
         // untyped is always result-identical via implicit conversion, only less seekable.
         private void EmitOpenJson(StringBuilder sql, string col, IProperty property, List<object?> nonNulls)
         {

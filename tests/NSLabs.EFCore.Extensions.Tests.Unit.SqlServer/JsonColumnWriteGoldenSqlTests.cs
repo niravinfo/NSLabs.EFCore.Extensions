@@ -2,7 +2,7 @@ using NSLabs.EFCore.Extensions.Internal;
 
 namespace NSLabs.EFCore.Extensions.Tests.Unit.SqlServer;
 
-// Tier 3: JSON column writes (SQL Server) — whole-document replacement and per-path
+// Tier 3: JSON column writes (SQL Server); whole-document replacement and per-path
 // JSON_MODIFY patches, mirroring EF's own JSON_MODIFY nesting for owned-ToJson
 // containers. Whole-document SET serializes the POCO at bind time (System.Text.Json,
 // static options); per-path SET folds all paths of one container into a single

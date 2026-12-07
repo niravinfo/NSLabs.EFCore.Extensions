@@ -178,7 +178,7 @@ internal static class EntityMemberResolver
     /// Walks a chain hop by hop. Terminal ScalarColumn requires the walk to have consumed every
     /// link; intermediate ScalarColumn or any navigation ends the walk so callers can throw with
     /// their own (existing) messages. A JsonScalar terminal returns a container-relative path
-    /// ("$.City") plus the container column name — the container itself is emitted separately,
+    /// ("$.City") plus the container column name; the container itself is emitted separately,
     /// mirroring EF's path functions (JSON_VALUE([Contact], '$.City')).
     /// </summary>
     public static MemberResolution ResolveChain(ITypeBase root, IReadOnlyList<MemberInfo> chain)

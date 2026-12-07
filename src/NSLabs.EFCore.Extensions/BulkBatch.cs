@@ -88,7 +88,7 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
 
         // Explicit object = full replacement (back-compat). Validated on entry, then used
         // directly with no defensive copy (see contract on ExecuteAsync): the common
-        // high-throughput pattern — one shared read-only instance — stays allocation-free.
+        // high-throughput pattern; one shared read-only instance; stays allocation-free.
         if (explicitOptions is not null)
         {
             explicitOptions.Validate();
@@ -96,7 +96,7 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
         }
 
         // Default path: per-DbContext snapshot by direct read-only reference (no clone,
-        // no validation — validated once in the extension constructor and immutable since),
+        // no validation; validated once in the extension constructor and immutable since),
         // else factory defaults (valid by construction). Resolved here, at execution
         // time, never at batch-construction time.
         return context.GetService<IDbContextOptions>()
@@ -109,7 +109,7 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
     {
         // Process-wide policy set via services.AddNSLabsBulkInstrumentation(...)
         // or BulkInstrumentation.Configure(...); else factory defaults (valid by
-        // construction). Deliberately independent of DbContext configuration and
+        // construction). Independent of DbContext configuration and
         // of any explicit per-call BulkExecuteOptions.
         return BulkInstrumentation.SnapshotRef;
     }
@@ -134,7 +134,7 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
 
         var chunks = provider.Generate(_operations, options.MaxParametersPerCommand, _context);
 
-        // Observability prelude — zero-cost when nobody listens.
+        // Observability prelude; zero-cost when nobody listens.
         // Logger is resolved once from the context's ILoggerFactory (ambient, zero-config:
         // LogTo / AddDbContext factory apply automatically; no-op when unconfigured).
         // Instrumentation policy is resolved only when tracing (active ActivityListener).
@@ -167,7 +167,7 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
         }
 
         // Hoisted IsEnabled checks: each is one virtual call, evaluated once per batch.
-        // All argument building below is inside these guards — no counting, no
+        // All argument building below is inside these guards; no counting, no
         // database-name lookup, no Stopwatch when disabled.
         var isDebugEnabled = logger?.IsEnabled(LogLevel.Debug) == true;
         var isInformationEnabled = logger?.IsEnabled(LogLevel.Information) == true;
@@ -196,7 +196,7 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
 
         if (isDebugEnabled)
         {
-            // EF Core pattern: manual loop vs LINQ Count+Where — no allocations.
+            // EF Core pattern: manual loop vs LINQ Count+Where; no allocations.
             for (var i = 0; i < _operations.Count; i++)
             {
                 switch (_operations[i].Kind)
@@ -347,7 +347,7 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
                 return false;
             }
 
-            // Manual loop vs SequenceEqual — avoids enumerator allocation, EF Core hot-path pattern
+            // Manual loop vs SequenceEqual; avoids enumerator allocation, EF Core hot-path pattern
             for (var i = 0; i < _values.Count; i++)
             {
                 if (!EqualityComparer<object?>.Default.Equals(_values[i], other._values[i]))
@@ -465,8 +465,8 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
         return operation;
     }
 
-    // F1: flattened (complex/owned) insert value. A null container instance binds NULL —
-    // deliberately no client-side fallback; a NOT NULL column then fails in the database.
+    // F1: flattened (complex/owned) insert value. A null container instance binds NULL -
+    // there is no client-side fallback; a NOT NULL column then fails in the database.
     private static object? ReadFlattened(
         Func<object, object?> containerGetter,
         ModelBinder.MemberAccessor accessor,
@@ -518,7 +518,7 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
 
         // F1 fix: models with flattened members (complex properties like Item.Details,
         // table-splitting owned navigations like Customer.Profile) carry their value
-        // columns in the INSERT payload too — otherwise NOT NULL flattened columns abort
+        // columns in the INSERT payload too; otherwise NOT NULL flattened columns abort
         // even matching upserts (SQLite evaluates INSERT constraints before the conflict
         // action). JSON-mapped containers stay excluded by design (see GetFlattenedInsertColumns).
         var flattenedInsertColumns = ModelBinder.GetFlattenedInsertColumns(entityType);
@@ -612,7 +612,7 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
         }
 
         // Explicit Update(...) values form the matched-update payload; otherwise the full row
-        // (minus conflict and generated columns) is written back — EF Core pattern: manual loop + HashSet for Contains
+        // (minus conflict and generated columns) is written back; EF Core pattern: manual loop + HashSet for Contains
         List<IProperty> updateColumns;
         if (builder.Sets.Count > 0)
         {
@@ -658,11 +658,11 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
         // fixed discriminator value, so it needs no getter.
         // Note: because accessors are now created eagerly per batch, an invalid insert
         // column (e.g. a shadow property other than the discriminator) fails at bind time
-        // even for zero-row batches instead of on the first row — an intentional and
+        // even for zero-row batches instead of on the first row; an intentional and
         // design-aligned error-timing change (resolution once per operation).
         // One per-column value reader per batch: root columns read straight from the row;
-        // flattened columns resolve their container instance first (a null container —
-        // e.g. an unset optional owned navigation — binds NULL, and any resulting NOT NULL
+        // flattened columns resolve their container instance first (a null container -
+        // e.g. an unset optional owned navigation; binds NULL, and any resulting NOT NULL
         // violation surfaces from the database by design); the discriminator column (a
         // shadow property, null accessor) writes the fixed already-converted value.
         var flattenedByProperty = new Dictionary<IProperty, ModelBinder.FlattenedInsertColumn>(ReferenceEqualityComparer.Instance);
@@ -708,7 +708,7 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
                 });
             }
 
-            // EF Core pattern: conflict columns are prefix of insertColumns → direct index, no LINQ First scan
+            // EF Core pattern: conflict columns are prefix of insertColumns -> direct index, no LINQ First scan
             var keyValues = new object?[conflictProperties.Count];
             for (var i = 0; i < conflictProperties.Count; i++)
             {

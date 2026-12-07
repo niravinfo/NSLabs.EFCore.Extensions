@@ -268,7 +268,7 @@ internal static class SetExpressionTranslator
                 }
                 case "Concat" when call.Method.IsStatic:
                 {
-                    // EF Core pattern: manual loop vs Select.ToList — avoids enumerator alloc per CONCAT
+                    // EF Core pattern: manual loop vs Select.ToList; avoids enumerator alloc per CONCAT
                     var args = new List<SqlNode>(call.Arguments.Count);
                     for (var i = 0; i < call.Arguments.Count; i++)
                     {

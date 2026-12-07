@@ -6,7 +6,7 @@ namespace NSLabs.EFCore.Extensions.Tests.Unit.Sqlite;
 // computed SET RHS and Where, via SQLite's json_extract over the owned-ToJson container
 // column. Typed (non-string) reads are NOT cast: SQLite's flexible storage typing means
 // json_extract already returns the JSON value's natural type (numbers read as INTEGER,
-// strings as TEXT), so EF-style CAST wrappers would be a no-op — this is the pinned
+// strings as TEXT), so EF-style CAST wrappers would be a no-op; this is the pinned
 // provider divergence from SQL Server's CAST(JSON_VALUE(...) AS {type}).
 public class JsonColumnGoldenSqlTests
 {
@@ -97,7 +97,7 @@ public class JsonColumnGoldenSqlTests
             sql);
     }
 
-    // SQL three-valued logic — a bare json_extract(...) = @null comparison is UNKNOWN for
+    // SQL three-valued logic; a bare json_extract(...) = @null comparison is UNKNOWN for
     // every row and matches nothing; == null over a JSON read translates to IS NULL.
     [Fact]
     public void Json_null_equality_in_Where_is_IS_NULL()

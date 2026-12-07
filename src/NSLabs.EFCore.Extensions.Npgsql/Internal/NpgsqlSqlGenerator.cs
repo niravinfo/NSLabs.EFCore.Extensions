@@ -219,7 +219,7 @@ internal static class NpgsqlSqlGenerator
 
         // The target table is unaliased, so the matched-update path qualifies target
         // references (computed RHS, guards, JSON containers, nav subquery outer refs) with
-        // the quoted (schema-stripped) table name — exactly what the pre-Task-8
+        // the quoted (schema-stripped) table name; exactly what the pre-Task-8
         // EmitQualified branch produced ("Table"."Col"), so goldens stay byte-identical.
         var targetAlias = ShortTableName(entityType);
         emitter.OuterTable = table;
@@ -249,17 +249,17 @@ internal static class NpgsqlSqlGenerator
     // Tier 3 JSON writes (Task 8): per-path assignments on one container fold into a single
     // nested jsonb_set chain at the FIRST path-Set's position, in user call order (inner =
     // first Set): jsonb_set(jsonb_set("Contact", '{City}', to_jsonb(@p0)), '{ZipCode}', to_jsonb(@p1))
-    // — the same nesting semantics as the SQL Server JSON_MODIFY and SQLite json_set tiers.
+    //; the same nesting semantics as the SQL Server JSON_MODIFY and SQLite json_set tiers.
     // Patch values wrap in to_jsonb(...): jsonb_set's third argument must be jsonb and the
-    // raw value is a bare CLR scalar — to_jsonb('Austin') is "Austin", while 'Austin'::jsonb
+    // raw value is a bare CLR scalar; to_jsonb('Austin') is "Austin", while 'Austin'::jsonb
     // errors ('Austin' is not valid JSON). Whole-container writes carry the bind-time
     // serialized document string, cast ::jsonb because the column is jsonb.
     //
     // DELIBERATE provider semantics (Task 11 docs): jsonb_set is STRICT (NULL ON NULL
-    // INPUT) — a SQL NULL patch value produces NULL for the WHOLE document, not SQL
+    // INPUT); a SQL NULL patch value produces NULL for the WHOLE document, not SQL
     // Server's JSON_MODIFY member removal and not SQLite's json_set JSON-null storage.
     // Provider-faithful; pinned by JsonColumnWriteGoldenSqlTests. Emission consumes one
-    // parameter per path value — the planner already counts each path assignment as 1.
+    // parameter per path value; the planner already counts each path assignment as 1.
     private static void EmitAssignments(
         ParameterEmitter emitter,
         StringBuilder sql,
@@ -341,7 +341,7 @@ internal static class NpgsqlSqlGenerator
         }
 
         // One jsonb_set wrapper per patch; the (alias-qualified) container column is the
-        // innermost expression, so the FIRST Set lands innermost — cross-provider contract.
+        // innermost expression, so the FIRST Set lands innermost; cross-provider contract.
         for (var i = 0; i < patchCount; i++)
         {
             sql.Append("jsonb_set(");
@@ -467,7 +467,7 @@ internal static class NpgsqlSqlGenerator
         return sb.ToString();
     }
 
-    // Short (schema-stripped) table name — the alias used by the upsert matched-update path
+    // Short (schema-stripped) table name; the alias used by the upsert matched-update path
     // so target references qualify as "Table"."Col" (valid there: the INSERT target is
     // unaliased, so the table name refers to the matched row).
     internal static string ShortTableName(IEntityType entityType)
@@ -477,7 +477,7 @@ internal static class NpgsqlSqlGenerator
         return dot >= 0 ? raw.Substring(dot + 1) : raw;
     }
 
-    // "$.City" -> '{City}'; "$.A.B" -> '{A,B}' — the text[] array literal jsonb_set wants.
+    // "$.City" -> '{City}'; "$.A.B" -> '{A,B}'; the text[] array literal jsonb_set wants.
     // EF JSON-property names are identifiers, so segments are emitted bare; anything that
     // could break the array literal fails loudly instead of silently.
     private static void AppendJsonPathArray(StringBuilder sql, string jsonPath)
@@ -538,12 +538,12 @@ internal static class NpgsqlSqlGenerator
 
         public void BeginOperation() => _navCounter = 0;
 
-        // P4: direct emission — every branch appends into the chunk's StringBuilder instead of
+        // P4: direct emission; every branch appends into the chunk's StringBuilder instead of
         // building an intermediate expression string. Emission order is unchanged, so parameter
         // numbering (@p0, @p1, ...) and generated SQL stay byte-identical.
         // `alias` (when set) is the quoted-table qualifier for target-row references in the
-        // upsert matched-update path — "Table"."Col", byte-identical to the old
-        // EmitQualified/QualifiedColumn emission — and the subquery alias ("n0") inside
+        // upsert matched-update path; "Table"."Col", byte-identical to the old
+        // EmitQualified/QualifiedColumn emission; and the subquery alias ("n0") inside
         // navigation subqueries.
         public void Emit(StringBuilder sql, SqlNode node, IEntityType entityType, string? alias = null)
         {
@@ -711,7 +711,7 @@ internal static class NpgsqlSqlGenerator
         // Text-extraction read for a JSON-mapped member, e.g. "Contact"->>'City'
         // (multi-segment paths chain -> then a final ->> for the leaf). Typed (non-string)
         // terminals ARE cast: ->> returns text and PG has no implicit text/integer
-        // comparison operator, so a typed read is CAST("Contact"->>'ZipCode' AS integer) —
+        // comparison operator, so a typed read is CAST("Contact"->>'ZipCode' AS integer) -
         // mirroring npgsql/efcore.pg's own typed extraction (efcore.pg#3784) and the SQL
         // Server tier's CAST(JSON_VALUE(...) AS {type}) shape. The container column is
         // never wrapped: ->> over a NULL container is NULL, so no COALESCE is injected
@@ -866,12 +866,12 @@ internal static class NpgsqlSqlGenerator
         }
 
         // Emits the argument at a fixed position (extra arguments are ignored, a missing one
-        // throws the same index exception the string-returning emitter threw) — matches the
+        // throws the same index exception the string-returning emitter threw); matches the
         // pre-P4 fixed-arity emission exactly.
         private void EmitArg(StringBuilder sql, SqlMethodCallNode method, int index, IEntityType entityType, string? alias)
             => Emit(sql, method.Args[index], entityType, alias);
 
-        // Emits every argument joined with ", " — for arities already pinned by a `when` guard.
+        // Emits every argument joined with ", "; for arities already pinned by a `when` guard.
         private void EmitArgs(StringBuilder sql, SqlMethodCallNode method, IEntityType entityType, string? alias)
         {
             for (var i = 0; i < method.Args.Count; i++)

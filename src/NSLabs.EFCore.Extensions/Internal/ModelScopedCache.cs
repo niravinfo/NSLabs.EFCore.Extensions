@@ -16,7 +16,7 @@ namespace NSLabs.EFCore.Extensions.Internal;
 /// lifetime (EF pattern, dotnet/efcore#22031) and a transient model becomes fully collectable.
 /// Caches keyed purely by CLR metadata (e.g. <see cref="ExpressionEvaluatorCache"/>:
 /// MemberInfo/Type/expression-shape keys, no EF model refs) are assembly-bounded by design and
-/// deliberately keep their static dictionaries.
+/// keep their static dictionaries.
 /// </remarks>
 internal static class ModelScopedCache
 {
@@ -52,7 +52,7 @@ internal static class ModelScopedCache
     {
         // Fast path, lock-free. Thread-safety is verified, not assumed: on the referenced
         // EF Core versions (10.0.15 and 11.0.0, both TFMs of this library), the runtime
-        // annotation store behind IAnnotatable — AnnotatableBase._runtimeAnnotations — is a
+        // annotation store behind IAnnotatable; AnnotatableBase._runtimeAnnotations; is a
         // System.Collections.Concurrent.ConcurrentDictionary<string, Annotation> (inspection
         // of the shipped assemblies; see the Task 2 report). Its contract guarantees that
         // concurrent readers racing a writer observe either no entry or the fully published

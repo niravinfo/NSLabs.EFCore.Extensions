@@ -4,8 +4,8 @@ namespace NSLabs.EFCore.Extensions.Tests.Unit.Sqlite;
 
 // Task 7 flattened-tier mirrors of the SqlServer FlattenedNestedGoldenSqlTests: complex-type
 // and owned-entity members resolve to ordinary flattened columns everywhere (the resolver
-// is provider-neutral), so these pin the SQLite rendering. SQLite's + is arithmetic only —
-// string concat uses || — so the owned SET read differs from the SQL Server golden.
+// is provider-neutral), so these pin the SQLite rendering. SQLite's + is arithmetic only -
+// string concat uses ||; so the owned SET read differs from the SQL Server golden.
 public class SqliteFlattenedNestedGoldenSqlTests
 {
     [Fact]

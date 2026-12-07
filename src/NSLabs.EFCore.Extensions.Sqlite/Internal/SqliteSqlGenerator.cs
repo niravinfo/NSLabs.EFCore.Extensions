@@ -8,7 +8,7 @@ internal static class SqliteSqlGenerator
     internal const int MaxParametersPerCommand = 999;
 
     // Large-IN mark (docs/DESIGN.md "Large IN lists"): lists above this many non-null
-    // values use the single-param json_each path. Internal const in v1 — no public option.
+    // values use the single-param json_each path. Internal const in v1; no public option.
     internal const int LargeListThreshold = 50;
 
     public static IReadOnlyList<SqlChunkPlan> Generate(IReadOnlyList<BoundOperation> operations, int maxParametersPerCommand)
@@ -260,7 +260,7 @@ internal static class SqliteSqlGenerator
     // Whole-container writes are ordinary column assignments whose value is the bind-time
     // serialized document string. Provider difference vs SQL Server's JSON_MODIFY tier
     // (Task 11 docs): a SQL NULL patch value makes json_set store a JSON null at the path
-    // instead of removing the member. Emission consumes one parameter per path value —
+    // instead of removing the member. Emission consumes one parameter per path value -
     // the planners already count each path assignment as 1, so budgets and @pK agree.
     private static void EmitAssignments(
         ParameterEmitter emitter,
@@ -336,7 +336,7 @@ internal static class SqliteSqlGenerator
         }
 
         // One json_set wrapper per patch; the (alias-qualified) container column is the
-        // innermost expression, so the FIRST Set lands innermost — mirroring the SQL
+        // innermost expression, so the FIRST Set lands innermost; mirroring the SQL
         // Server JSON_MODIFY tier's nesting semantics exactly.
         for (var i = 0; i < patchCount; i++)
         {
@@ -389,7 +389,7 @@ internal static class SqliteSqlGenerator
     }
 
     // Fast-aware total: IN nodes cost 1 on the fast path, nonNullCount otherwise
-    // (shared LargeListHelper rule — same pure rule the emitter uses, so plans and params agree).
+    // (shared LargeListHelper rule; same pure rule the emitter uses, so plans and params agree).
     private static int CountDecidedTotal(BoundOperation operation, bool opOverBudget)
     {
         var count = 0;
@@ -513,7 +513,7 @@ internal static class SqliteSqlGenerator
             }
         }
 
-        // P4: direct emission — every branch appends into the chunk's StringBuilder instead of
+        // P4: direct emission; every branch appends into the chunk's StringBuilder instead of
         // building an intermediate expression string. Emission order is unchanged, so parameter
         // numbering (@p0, @p1, ...) and generated SQL stay byte-identical.
         public void Emit(StringBuilder sql, SqlNode node, IEntityType entityType, string? alias = null)
@@ -680,7 +680,7 @@ internal static class SqliteSqlGenerator
 
         // json_extract path literal read for a JSON-mapped member, e.g.
         // json_extract("Contact", '$.City'). SQLite verdict (pinned by the Task 7 goldens):
-        // NO CAST for typed (non-string) terminals — unlike SQL Server's typed JSON_VALUE
+        // NO CAST for typed (non-string) terminals; unlike SQL Server's typed JSON_VALUE
         // (fixed nvarchar(4000) return, so EF casts), json_extract returns the JSON value's
         // natural type (INTEGER for numbers, TEXT for strings) and comparisons coerce under
         // SQLite's flexible typing, so a cast would be a no-op. The container column is never
@@ -801,12 +801,12 @@ internal static class SqliteSqlGenerator
         }
 
         // Emits the argument at a fixed position (extra arguments are ignored, a missing one
-        // throws the same index exception the string-returning emitter threw) — matches the
+        // throws the same index exception the string-returning emitter threw); matches the
         // pre-P4 fixed-arity emission exactly.
         private void EmitArg(StringBuilder sql, SqlMethodCallNode method, int index, IEntityType entityType, string? alias)
             => Emit(sql, method.Args[index], entityType, alias);
 
-        // Emits every argument joined with ", " — for arities already pinned by a `when` guard.
+        // Emits every argument joined with ", "; for arities already pinned by a `when` guard.
         private void EmitArgs(StringBuilder sql, SqlMethodCallNode method, IEntityType entityType, string? alias)
         {
             for (var i = 0; i < method.Args.Count; i++)
@@ -857,7 +857,7 @@ internal static class SqliteSqlGenerator
                     break;
 
                 case "SUBSTRING":
-                    // SUBSTR(col, start, len) — SQLite. Two arguments when the count is not 3,
+                    // SUBSTR(col, start, len); SQLite. Two arguments when the count is not 3,
                     // exactly like the pre-P4 emitter (including its index-out-of-range failure).
                     sql.Append("SUBSTR(");
                     EmitArg(sql, method, 0, entityType, alias);
