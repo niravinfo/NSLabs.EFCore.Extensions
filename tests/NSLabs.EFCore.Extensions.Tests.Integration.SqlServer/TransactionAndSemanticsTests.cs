@@ -18,7 +18,7 @@ public class TransactionAndSemanticsTests : SqlServerTestBase
 
         await using (var seed = Fixture.CreateContext())
         {
-            seed.Items.Add(new Item { Id = id, Key1 = "start" });
+            seed.Items.Add(new Item { Id = id, Key1 = "start", Key2 = id });
             await seed.SaveChangesAsync();
         }
 
@@ -41,7 +41,7 @@ public class TransactionAndSemanticsTests : SqlServerTestBase
 
         await using (var seed = Fixture.CreateContext())
         {
-            seed.Items.Add(new Item { Id = id, Key1 = "start" });
+            seed.Items.Add(new Item { Id = id, Key1 = "start", Key2 = id });
             await seed.SaveChangesAsync();
         }
 
@@ -97,8 +97,8 @@ public class TransactionAndSemanticsTests : SqlServerTestBase
             // Other tests seed Items whose ParentId defaults to null; clear them so the
             // affected-row count below is exact regardless of execution order.
             await seed.Items.ExecuteDeleteAsync();
-            seed.Items.Add(new Item { Id = nullRowId, ParentId = null, Key3 = 0 });
-            seed.Items.Add(new Item { Id = nonNullRowId, ParentId = 123, Key3 = 0 });
+            seed.Items.Add(new Item { Id = nullRowId, Key2 = nullRowId, ParentId = null, Key3 = 0 });
+            seed.Items.Add(new Item { Id = nonNullRowId, Key2 = nonNullRowId, ParentId = 123, Key3 = 0 });
             await seed.SaveChangesAsync();
         }
 
@@ -155,8 +155,8 @@ public class TransactionAndSemanticsTests : SqlServerTestBase
 
         await using (var seed = Fixture.CreateContext())
         {
-            seed.Items.Add(new Item { Id = firstId, Key1 = "Old", Key3 = 0 });
-            seed.Items.Add(new Item { Id = secondId, Key1 = "Old", Key3 = 0 });
+            seed.Items.Add(new Item { Id = firstId, Key1 = "Old", Key2 = firstId, Key3 = 0 });
+            seed.Items.Add(new Item { Id = secondId, Key1 = "Old", Key2 = secondId, Key3 = 0 });
             await seed.SaveChangesAsync();
         }
 
@@ -189,7 +189,7 @@ public class TransactionAndSemanticsTests : SqlServerTestBase
 
         await using (var seed = Fixture.CreateContext())
         {
-            seed.Items.Add(new Item { Id = id, Key1 = "before" });
+            seed.Items.Add(new Item { Id = id, Key1 = "before", Key2 = id });
             await seed.SaveChangesAsync();
         }
 
@@ -213,7 +213,7 @@ public class TransactionAndSemanticsTests : SqlServerTestBase
 
         await using (var seed = Fixture.CreateContext())
         {
-            seed.Items.Add(new Item { Id = updateId, Key1 = "start" });
+            seed.Items.Add(new Item { Id = updateId, Key1 = "start", Key2 = updateId });
             await seed.SaveChangesAsync();
         }
 
@@ -221,7 +221,7 @@ public class TransactionAndSemanticsTests : SqlServerTestBase
         await using var tx = await context.Database.BeginTransactionAsync();
 
         // Bulk update + regular SaveChanges should both commit atomically when wrapped.
-        context.Items.Add(new Item { Id = insertItemId, Key1 = "new" });
+        context.Items.Add(new Item { Id = insertItemId, Key1 = "new", Key2 = insertItemId });
         await context.SaveChangesAsync();
 
         await context.BulkExecuteAsync(b =>
@@ -243,14 +243,14 @@ public class TransactionAndSemanticsTests : SqlServerTestBase
 
         await using (var seed = Fixture.CreateContext())
         {
-            seed.Items.Add(new Item { Id = updateId, Key1 = "start" });
+            seed.Items.Add(new Item { Id = updateId, Key1 = "start", Key2 = updateId });
             await seed.SaveChangesAsync();
         }
 
         await using var context = Fixture.CreateContext();
         await using var tx = await context.Database.BeginTransactionAsync();
 
-        context.Items.Add(new Item { Id = insertItemId, Key1 = "new" });
+        context.Items.Add(new Item { Id = insertItemId, Key1 = "new", Key2 = insertItemId });
         await context.SaveChangesAsync();
 
         await context.BulkExecuteAsync(b =>
@@ -299,7 +299,7 @@ public class TransactionAndSemanticsTests : SqlServerTestBase
 
         await using (var seed = Fixture.CreateContext())
         {
-            seed.Items.Add(new Item { Id = id, Key1 = "before" });
+            seed.Items.Add(new Item { Id = id, Key1 = "before", Key2 = id });
             await seed.SaveChangesAsync();
         }
 
@@ -322,7 +322,7 @@ public class TransactionAndSemanticsTests : SqlServerTestBase
 
         await using (var seed = Fixture.CreateContext())
         {
-            seed.Items.Add(new Item { Id = id, Key1 = "before" });
+            seed.Items.Add(new Item { Id = id, Key1 = "before", Key2 = id });
             await seed.SaveChangesAsync();
         }
 

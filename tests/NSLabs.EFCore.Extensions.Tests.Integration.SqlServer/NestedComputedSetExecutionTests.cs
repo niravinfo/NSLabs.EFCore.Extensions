@@ -20,12 +20,12 @@ public class NestedComputedSetExecutionTests : SqlServerTestBase
     public async Task Update_copies_related_value_through_navigation()
     {
         RequireDatabase();
-        const int id = 20201;
+        const int id = 20301;
         const string orderNo = "NEST-NAV-1";
         await using (var seed = Fixture.CreateContext())
         {
             seed.Orders.Add(new Order { OrderNo = orderNo, Amount = 42.5m });
-            seed.Items.Add(new Item { Id = id, Key1 = "seed", OrderNo = orderNo });
+            seed.Items.Add(new Item { Id = id, Key1 = "seed", Key2 = id, OrderNo = orderNo });
             await seed.SaveChangesAsync();
         }
 
@@ -46,11 +46,11 @@ public class NestedComputedSetExecutionTests : SqlServerTestBase
     public async Task Update_unmatched_optional_navigation_writes_null()
     {
         RequireDatabase();
-        const int id = 20202;
+        const int id = 20302;
         await using (var seed = Fixture.CreateContext())
         {
             // NULL optional FK: the navigation finds no Order row, so the subquery yields SQL NULL.
-            seed.Items.Add(new Item { Id = id, Key1 = "seed", Key3 = 1, OrderNo = null });
+            seed.Items.Add(new Item { Id = id, Key1 = "seed", Key2 = id, Key3 = 1, OrderNo = null });
             await seed.SaveChangesAsync();
         }
 
@@ -70,12 +70,12 @@ public class NestedComputedSetExecutionTests : SqlServerTestBase
     public async Task Upsert_matched_update_reads_through_navigation()
     {
         RequireDatabase();
-        const int id = 20203;
+        const int id = 20303;
         const string orderNo = "NEST-NAV-UPS-1";
         await using (var seed = Fixture.CreateContext())
         {
             seed.Orders.Add(new Order { OrderNo = orderNo, Amount = 12.9m });
-            seed.Items.Add(new Item { Id = id, Key1 = "seed", Key3 = 0, OrderNo = orderNo });
+            seed.Items.Add(new Item { Id = id, Key1 = "seed", Key2 = id, Key3 = 0, OrderNo = orderNo });
             await seed.SaveChangesAsync();
         }
 
@@ -98,11 +98,11 @@ public class NestedComputedSetExecutionTests : SqlServerTestBase
     public async Task Update_through_flattened_complex_and_owned()
     {
         RequireDatabase();
-        const int itemId = 20204;
+        const int itemId = 20304;
         const string code = "NEST-FLAT-C1";
         await using (var seed = Fixture.CreateContext())
         {
-            seed.Items.Add(new Item { Id = itemId, Key1 = "seed" });
+            seed.Items.Add(new Item { Id = itemId, Key1 = "seed", Key2 = itemId });
             seed.Customers.Add(new Customer
             {
                 Code = code,

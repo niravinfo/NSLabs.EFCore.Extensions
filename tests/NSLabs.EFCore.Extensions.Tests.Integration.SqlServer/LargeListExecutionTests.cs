@@ -88,7 +88,8 @@ public class LargeListExecutionTests : SqlServerTestBase
         await using (var context = Fixture.CreateContext())
         {
             await context.Items.Where(x => x.Id >= baseId && x.Id < baseId + 5).ExecuteDeleteAsync();
-            context.Items.AddRange(Enumerable.Range(baseId, 5).Select(i => new Item { Id = i, Key1 = "n" }));
+            // Key2 = i keeps tracked seeds alternate-key unique (Task 1's {Key1, Key2} alternate key).
+            context.Items.AddRange(Enumerable.Range(baseId, 5).Select(i => new Item { Id = i, Key1 = "n", Key2 = i }));
             await context.SaveChangesAsync();
         }
 
