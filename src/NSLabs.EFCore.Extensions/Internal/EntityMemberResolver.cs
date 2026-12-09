@@ -226,32 +226,39 @@ internal static class EntityMemberResolver
                     return hop with { JsonPath = "$." + path };
 
                 case MemberResolutionKind.ComplexMember:
-                    if (hop.ContainerColumnName is not null && hop.JsonPath is { } containerName)
+                    var enteredContainer = false;
+                    if (containerMemberName is null
+                        && hop.ContainerColumnName is not null
+                        && hop.JsonPath is { } containerName)
                     {
-                        // Entering the JSON container: its own name is the container COLUMN
-                        // (emitted separately), not a path segment.
+                        // Entering the container: its name is the column, not a path segment.
+                        // EF reports that column on nested types too, so the guard stops
+                        // nested hops from resetting the accumulated prefix.
                         containerMemberName = containerName;
+                        enteredContainer = true;
                     }
                     else if (containerMemberName is not null)
                     {
-                        // A complex member nested inside the JSON container is a path
-                        // segment. Its JSON name comes from EF (GetJsonPropertyName()), the
-                        // CLR member name as fallback - the same rule the JsonScalar
-                        // terminal uses, so renamed nested members stay consistent
-                        // (review fix round 1).
-                        var nestedComplexProperty = current is IComplexType nestedComplex
-                            ? nestedComplex.FindComplexProperty(chain[i])
-                            : ((IEntityType)current).FindComplexProperty(chain[i]);
-                        var segment = nestedComplexProperty?.GetJsonPropertyName() ?? chain[i].Name;
+                        // Nested members are path segments; the target type's JSON name covers
+                        // both complex properties and owned navigations, with the CLR name
+                        // as fallback.
+                        var segment = hop.NextType?.GetJsonPropertyName() ?? chain[i].Name;
                         jsonPrefix = jsonPrefix is null ? segment : jsonPrefix + "." + segment;
                     }
 
                     if (i == chain.Count - 1)
                     {
-                        // Whole JSON container (or a nested whole sub-document) as terminal.
-                        // JsonPath is container-relative and NULL for the container itself;
-                        // the container column travels separately in ContainerColumnName.
-                        // JSON writes (Task 6) bind these; reads throw upstream.
+                        if (containerMemberName is not null && !enteredContainer)
+                        {
+                            // A bare sub-document written to the container column would not
+                            // round-trip without a JSON_QUERY wrapper.
+                            throw new InvalidOperationException(
+                                $"Nested JSON sub-document target '{containerMemberName}.{jsonPrefix}' is not supported. " +
+                                $"Set individual scalar members inside the container or the whole container '{containerMemberName}'.");
+                        }
+
+                        // Whole JSON container as terminal: JsonPath is container-relative and
+                        // NULL for the container itself; the container column travels separately.
                         return containerMemberName is null
                             ? hop
                             : hop with { JsonPath = jsonPrefix is null ? null : "$." + jsonPrefix };
