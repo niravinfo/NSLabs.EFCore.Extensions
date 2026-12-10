@@ -40,6 +40,15 @@ internal static class ModelScopedCache
         => GetOrAddCore(complexType, key, arg, factory);
 
     /// <summary>
+    /// Returns the type-scoped store (any <see cref="ITypeBase"/>: entity or complex type),
+    /// creating it at most once per (model, key). The store dies with the model that owns
+    /// <paramref name="typeBase"/>.
+    /// </summary>
+    public static TStore GetOrAdd<TArg, TStore>(ITypeBase typeBase, string key, TArg arg, Func<TArg, TStore> factory)
+        where TStore : class
+        => GetOrAddCore(typeBase, key, arg, factory);
+
+    /// <summary>
     /// Returns the property-scoped store, creating it at most once per (model, key).
     /// The store dies with the model that owns <paramref name="property"/>.
     /// </summary>

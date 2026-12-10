@@ -456,9 +456,11 @@ SET [Contact] =                   SET "Contact" =                           SET 
   whole jsonb columns), so `to_jsonb` is the semantic requirement.
 - **Whole-document writes** are one pre-serialized JSON string parameter everywhere:
   `SET [Contact] = @pN` (SQL Server, SQLite) and `SET "Contact" = @pN::jsonb` (PostgreSQL,
-  explicit cast because the column is jsonb). Null POCO means SQL NULL. Serialization:
-  System.Text.Json at bind time, null members omitted (when writing), default naming,
-  `[JsonPropertyName]` honored.
+  explicit cast because the column is jsonb). Null POCO means SQL NULL. Serialization is
+  EF-parity (see 9.7): at bind time `JsonDocumentWritePlan` renders the document with EF's
+  own per-property `JsonValueReaderWriter`s and `GetJsonPropertyName()` names in EF layout
+  (scalars + primitive collections sorted by JSON name, then nested objects/arrays; null
+  members explicit; shadow properties skipped) — the same document EF writes on insert.
 - **Null patch values diverge provider-faithfully** (documented in README as a porting
   hazard): SQL Server `JSON_MODIFY` lax mode **removes the member** (EF parity,
   dotnet/efcore#33392); SQLite `json_set` stores a **JSON null**; PostgreSQL `jsonb_set`
@@ -515,3 +517,48 @@ Gate runs used `benchmarks.yml`: baseline `main` vs candidate branch, sequential
 **Verdict:** ruled pass with disclosure - the memory/allocations constraint is met (model-scoped caches, GC-longevity test, per-op allocation parity-or-better); residual mean-time deltas cannot be distinguished from runner noise at this job tier. A job=Default (thorough) run or repeated dispatches remain available for a stricter confirmation. New-feature benchmarks for the three nested tiers (nav subquery, flattened, JSON read) run at roughly 24-30 microseconds bind and 16-24 microseconds bind+generate per op - no pathological costs.
 
 **Enforcement in CI:** `ModelScopedCacheLifetimeTests` (GC: N transient models fully collected) and `ModelScopedCacheConcurrencyTests` (16-thread cold-start race) run with the unit suites on every build.
+
+### 9.7 EF-parity whole-document JSON writes (2026-12-10)
+
+Whole-document `Set(x => x.Container, poco)` no longer uses plain System.Text.Json. At bind
+time, `JsonDocumentWritePlan` (cached per container type on the metadata object via
+`ModelScopedCache`, cache lifetime == model lifetime) renders the document with EF's own
+per-property `JsonValueReaderWriter`s and `GetJsonPropertyName()` names, assembled by
+`Utf8JsonWriter` in EF's layout. Verified against EF 10.0.15 and 11.0.0 (spikes plus the
+Sqlite integration parity tests, which compare our parameter byte-for-byte with EF's own
+`SaveChanges` document and read the bulk-written row back through EF):
+
+- Layout: scalars and primitive collections sorted by JSON name (`OrdinalIgnoreCase`) first,
+  then nested objects/arrays by JSON name, interleaved across owned navigations and complex
+  properties (complex collections render as arrays, nested or as a root array document);
+  null members written explicitly; `null` vs `[]` collections stay distinct;
+  shadow properties (owned FKs) skipped.
+- Converters and provider formats come from EF's writers (enum/decimal-as-string, per-provider
+  `DateTime`); nothing is hand-rolled. `HandlesNullWrites` is EF11-only on
+  `JsonValueReaderWriter` — the EF10 build writes JSON null directly instead.
+- Child plans resolve lazily at write time (a node stores the child `ITypeBase`), so
+  self-referencing complex types terminate; EF's nested complex-type metadata does not expand
+  the self-reference further, and the writer mirrors that metadata exactly.
+- Field-backed scalar properties are read through `FieldInfo`; field-backed navigation/complex
+  members fall back to `FieldInfo` when `PropertyInfo` is null.
+- EF's validator rejects distinct column names on JSON-mapped properties on both versions
+  ("cannot have both a column name and a JSON property name"), so column-name configuration
+  inside a JSON document is not an EF-supported shape and needs no handling.
+
+Guards (deliberate limitations, each with its reason):
+
+- Hierarchy/polymorphic containers (EF type with a base type or derived types) throw
+  `NotSupportedException` at plan build: the member set depends on the runtime type and EF
+  emits a discriminator, which a single declared-type plan cannot reproduce. (EF11 fluent
+  cannot construct owned TPH at all — `OwnedNavigationBuilder` has no `HasDiscriminator`.)
+- A mapped property with no `JsonValueReaderWriter` throws `InvalidOperationException` naming
+  the property: EF itself supplies no JSON writer for that mapping, so EF cannot persist it in
+  a JSON document either.
+- A value not assignable to the container CLR type throws `InvalidOperationException` naming
+  the expected type: EF serializes the declared shape (the old STJ path silently serialized
+  any runtime shape).
+- System.Text.Json shaping attributes other than `[JsonPropertyName]` (`[JsonIgnore]`,
+  `[JsonConverter]`, naming policies) are not consulted: EF metadata is the source of truth.
+
+Unchanged by this work: per-path writes, scalar columns, predicates, computed SET, upsert
+INSERT payloads (JSON containers still excluded there), chunking and telemetry.

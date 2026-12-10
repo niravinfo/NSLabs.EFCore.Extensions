@@ -1,0 +1,289 @@
+using System.Text.Json.Serialization;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata;
+using NSLabs.EFCore.Extensions.Internal;
+
+namespace NSLabs.EFCore.Extensions.Tests.Unit.SqlServer;
+
+// EF-parity whole-document JSON writes: SerializeJsonDocument must produce the same
+// document EF Core itself writes for a ToJson() container (EF JsonValueReaderWriters,
+// GetJsonPropertyName names, EF layout), not plain System.Text.Json serialization.
+public enum ParityStatus
+{
+    Draft,
+    Shipped
+}
+
+public sealed class ParityAddress
+{
+    public string? Street { get; set; }
+
+    public string? Zip { get; set; }
+}
+
+public sealed class ParityLine
+{
+    public int Qty { get; set; }
+}
+
+public sealed class ParityContact
+{
+    public string? City { get; set; }
+
+    public string? Email { get; set; }
+
+    [JsonPropertyName("zip_code")]
+    public int ZipCode { get; set; }
+
+    public ParityStatus Status { get; set; }
+
+    public ParityAddress? Address { get; set; }
+
+    public List<string>? Tags { get; set; }
+
+    public List<ParityLine>? Lines { get; set; }
+}
+
+public sealed class ParityCustomer
+{
+    public int Id { get; set; }
+
+    public ParityContact? Contact { get; set; }
+}
+
+public sealed class FieldContact
+{
+    private string? _note = "N";
+
+    public string? Name { get; set; }
+
+    public string? PeekNote() => _note;
+}
+
+public sealed class FieldOwner
+{
+    public int Id { get; set; }
+
+    public FieldContact? Contact { get; set; }
+}
+
+public sealed class ParityNode
+{
+    public string? Name { get; set; }
+
+    public ParityNode? Child { get; set; }
+}
+
+public sealed class NodeOwner
+{
+    public int Id { get; set; }
+
+    public ParityNode? Node { get; set; }
+}
+
+public sealed class RouteStop
+{
+    public int Qty { get; set; }
+}
+
+public sealed class RouteDetails
+{
+    public string? Name { get; set; }
+
+    public List<RouteStop>? Stops { get; set; }
+}
+
+public sealed class RouteOwner
+{
+    public int Id { get; set; }
+
+    public RouteDetails? Details { get; set; }
+}
+
+public sealed class RouteCollectionOwner
+{
+    public int Id { get; set; }
+
+    public List<RouteStop>? Stops { get; set; }
+}
+
+public sealed class JsonDocumentParityTests
+{
+    private sealed class ParityContext : DbContext
+    {
+        protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
+            => optionsBuilder.UseSqlServer("Server=none;");
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            modelBuilder.Entity<ParityCustomer>(e => e.OwnsOne(x => x.Contact, b =>
+            {
+                b.ToJson();
+                b.Property(x => x.Status).HasConversion<string>();
+                b.Property(x => x.Email).HasJsonPropertyName("email_addr");
+                b.OwnsOne(x => x.Address);
+                b.OwnsMany(x => x.Lines);
+            }));
+
+            modelBuilder.Entity<FieldOwner>(e => e.OwnsOne(x => x.Contact, b =>
+            {
+                b.ToJson();
+                b.Property<string>("_note");
+            }));
+
+            modelBuilder.Entity<NodeOwner>(e => e.ComplexProperty(x => x.Node, b => b.ToJson()));
+
+            modelBuilder.Entity<RouteOwner>(e => e.ComplexProperty(x => x.Details, b =>
+            {
+                b.ToJson();
+                b.ComplexCollection(y => y.Stops);
+            }));
+
+            modelBuilder.Entity<RouteCollectionOwner>(e => e.ComplexCollection(x => x.Stops, b => b.ToJson()));
+
+        }
+    }
+
+    private static string? Serialize<TOwner>(string memberName, object? value)
+        where TOwner : class
+    {
+        using var context = new ParityContext();
+        var entityType = context.Model.FindEntityType(typeof(TOwner))!;
+        var navigation = entityType.FindNavigation(memberName);
+        var complexProperty = entityType.FindComplexProperty(memberName);
+        ITypeBase containerType = (ITypeBase?)navigation?.TargetEntityType
+            ?? complexProperty?.ComplexType
+            ?? throw new InvalidOperationException($"'{memberName}' is neither a navigation nor a complex property on '{typeof(TOwner).Name}'.");
+        var isCollection = navigation?.IsCollection ?? complexProperty!.IsCollection;
+        return (string?)ModelBinder.SerializeJsonDocument(containerType, value, isCollection);
+    }
+
+    private static ParityContact SampleContact() => new()
+    {
+        City = null,
+        Email = "a@b.c",
+        Status = ParityStatus.Shipped,
+        Tags = ["x"],
+        Lines = [new ParityLine { Qty = 2 }]
+    };
+
+    [Fact]
+    public void serialized_document_matches_ef_shape()
+    {
+        var document = Serialize<ParityCustomer>("Contact", SampleContact());
+
+        Assert.Equal(
+            "{\"City\":null,\"email_addr\":\"a@b.c\",\"Status\":\"Shipped\",\"Tags\":[\"x\"],\"zip_code\":0,\"Address\":null,\"Lines\":[{\"Qty\":2}]}",
+            document);
+    }
+
+    [Fact]
+    public void null_value_is_sql_null()
+    {
+        Assert.Null(Serialize<ParityCustomer>("Contact", null));
+    }
+
+    [Fact]
+    public void field_backed_member_is_written()
+    {
+        var document = Serialize<FieldOwner>("Contact", new FieldContact());
+
+        Assert.Contains("\"_note\":\"N\"", document);
+    }
+
+    [Fact]
+    public void shadow_property_is_skipped()
+    {
+        var document = Serialize<ParityCustomer>("Contact", SampleContact());
+
+        Assert.DoesNotContain("ParityCustomerId", document);
+        Assert.DoesNotContain("CustomerId", document);
+    }
+
+    [Fact]
+    public void fluent_json_rename_honored()
+    {
+        var document = Serialize<ParityCustomer>("Contact", SampleContact());
+
+        Assert.Contains("\"email_addr\":\"a@b.c\"", document);
+        Assert.Contains("\"zip_code\":0", document);
+    }
+
+    [Fact]
+    public void owned_collection_writes_array_of_objects()
+    {
+        var document = Serialize<ParityCustomer>("Contact", SampleContact());
+
+        Assert.Contains("\"Lines\":[{\"Qty\":2}]", document);
+    }
+
+    [Fact]
+    public void null_nested_object_writes_json_null()
+    {
+        var document = Serialize<ParityCustomer>("Contact", SampleContact());
+
+        Assert.Contains("\"Address\":null", document);
+    }
+
+    [Fact]
+    public void empty_collections_write_empty_arrays()
+    {
+        var contact = SampleContact();
+        contact.Tags = [];
+        contact.Lines = [];
+
+        var document = Serialize<ParityCustomer>("Contact", contact);
+
+        Assert.Contains("\"Tags\":[]", document);
+        Assert.Contains("\"Lines\":[]", document);
+    }
+
+    [Fact]
+    public void recursive_complex_writes_nested_child()
+    {
+        var document = Serialize<NodeOwner>("Node", new ParityNode
+        {
+            Name = "a",
+            Child = new ParityNode { Name = "b" }
+        });
+
+        // EF's metadata for the nested Child complex type carries only Name (EF does not
+        // expand the self-reference further), and EF's own saved document for this shape
+        // is exactly this string (spike-verified on EF 11 Sqlite SaveChanges).
+        Assert.Equal("{\"Name\":\"a\",\"Child\":{\"Name\":\"b\"}}", document);
+    }
+
+    [Fact]
+    public void wrong_runtime_type_throws()
+    {
+        var ex = Assert.Throws<InvalidOperationException>(
+            () => Serialize<ParityCustomer>("Contact", "not-a-contact"));
+
+        Assert.Contains(nameof(ParityContact), ex.Message);
+    }
+    [Fact]
+    public void nested_complex_collection_writes_array_of_objects()
+    {
+        var document = Serialize<RouteOwner>("Details", new RouteDetails
+        {
+            Name = "r",
+            Stops = [new RouteStop { Qty = 1 }, new RouteStop { Qty = 2 }]
+        });
+
+        Assert.Equal("{\"Name\":\"r\",\"Stops\":[{\"Qty\":1},{\"Qty\":2}]}", document);
+    }
+
+    [Fact]
+    public void root_complex_collection_writes_array_document()
+    {
+        var document = Serialize<RouteCollectionOwner>("Stops", new List<RouteStop>
+        {
+            new() { Qty = 1 },
+            new() { Qty = 2 }
+        });
+
+        Assert.Equal("[{\"Qty\":1},{\"Qty\":2}]", document);
+    }
+
+
+}
