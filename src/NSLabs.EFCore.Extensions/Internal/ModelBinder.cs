@@ -198,6 +198,11 @@ internal static class ModelBinder
     //   - null members are omitted: EF builds fresh documents with per-property JSON_MODIFY
     //     chains where a NULL new value removes the member, so omitted nulls round-trip the
     //     document shape EF itself saves.
+    //   - value converters are NOT applied: STJ serializes the CLR values as-is, while EF applies
+    //     per-property converters (e.g. enum-as-string via HasConversion<string>()) when it
+    //     persists ToJson documents. A converted member therefore gets a different JSON shape and
+    //     does not round-trip through EF. Per-path writes call ConvertToProvider and are unaffected;
+    //     for whole-document writes use STJ's [JsonConverter] to match the EF shape when needed.
     private static readonly JsonSerializerOptions JsonDocumentWriteOptions = new()
     {
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
