@@ -40,8 +40,10 @@ internal sealed record MemberResolution(
     string? JsonPath = null,               // JsonScalar terminal: container-relative path, e.g. "$.City"
     INavigation? Navigation = null,
     ITypeBase? NextType = null,            // ComplexMember: continue the walk here
-    string? ContainerColumnName = null);   // JsonScalar / JSON container hop: the owner-table container
+    string? ContainerColumnName = null,   // JsonScalar / JSON container hop: the owner-table container
                                            // column name, from GetContainerColumnName() (spike-verified API)
+    bool ContainerIsCollection = false);  // JSON container hop on a complex collection: the whole
+                                           // document is a JSON array, not an object
 
 /// <summary>
 /// Resolves one member (hop) against a type in the EF model, walking complex properties and
@@ -92,14 +94,14 @@ internal static class EntityMemberResolver
 
         if (type is IComplexType complex && complex.FindComplexProperty(member) is { } complexProperty)
         {
-            return ContainerHop(complexProperty.ComplexType, complexProperty.Name);
+            return ContainerHop(complexProperty.ComplexType, complexProperty.Name, complexProperty.IsCollection);
         }
 
         if (type is IEntityType entity)
         {
             if (entity.FindComplexProperty(member) is { } rootComplexProperty)
             {
-                return ContainerHop(rootComplexProperty.ComplexType, rootComplexProperty.Name);
+                return ContainerHop(rootComplexProperty.ComplexType, rootComplexProperty.Name, rootComplexProperty.IsCollection);
             }
 
             if (entity.FindNavigation(member) is { } navigation)
@@ -125,7 +127,7 @@ internal static class EntityMemberResolver
             $"Property '{type.DisplayName()}.{member.Name}' is not part of the EF model and cannot be used in bulk operations.");
     }
 
-    private static MemberResolution ContainerHop(ITypeBase target, string memberName)
+    private static MemberResolution ContainerHop(ITypeBase target, string memberName, bool isCollection = false)
     {
         if (GetContainerName(target) is { } container)
         {
@@ -135,7 +137,8 @@ internal static class EntityMemberResolver
                 MemberResolutionKind.ComplexMember,
                 NextType: target,
                 JsonPath: memberName,
-                ContainerColumnName: container);
+                ContainerColumnName: container,
+                ContainerIsCollection: isCollection);
         }
 
         return new MemberResolution(MemberResolutionKind.ComplexMember, NextType: target);

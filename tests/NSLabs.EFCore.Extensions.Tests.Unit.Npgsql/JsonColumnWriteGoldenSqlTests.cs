@@ -39,10 +39,11 @@ public class JsonColumnWriteGoldenSqlTests
             sql);
 
         var p = NpgsqlHarness.Params(parameters);
-        Assert.Equal("{\"Email\":\"a@b.c\",\"City\":\"Austin\",\"ZipCode\":78701}", p["@p0"]);
+        Assert.Equal("{\"City\":\"Austin\",\"Email\":\"a@b.c\",\"ZipCode\":78701}", p["@p0"]);
         Assert.Equal(1, p["@p1"]);
 
-        // Null POCO members are omitted (EF parity, same as the SQL Server tier).
+        // EF writes null members explicitly in a fresh document (whole-document writes
+        // replace the column like an EF insert, so City:null is present, not omitted).
         var (_, nullOmitted) = NpgsqlHarness.GenerateSingle(b => b
             .Update<Customer>(op => op
                 .Where(x => x.Id == 1)
@@ -52,7 +53,7 @@ public class JsonColumnWriteGoldenSqlTests
                     City = null,
                     ZipCode = 78701
                 })));
-        Assert.Equal("{\"Email\":\"a@b.c\",\"ZipCode\":78701}", NpgsqlHarness.Params(nullOmitted)["@p0"]);
+        Assert.Equal("{\"City\":null,\"Email\":\"a@b.c\",\"ZipCode\":78701}", NpgsqlHarness.Params(nullOmitted)["@p0"]);
 
         // Setting the whole container to null replaces the document with SQL NULL.
         var (nullSql, nullParams) = NpgsqlHarness.GenerateSingle(b => b

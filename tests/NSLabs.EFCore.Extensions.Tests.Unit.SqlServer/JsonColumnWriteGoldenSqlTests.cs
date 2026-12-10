@@ -32,11 +32,11 @@ public class JsonColumnWriteGoldenSqlTests
             sql);
 
         var p = Harness.Params(parameters);
-        Assert.Equal("{\"Email\":\"a@b.c\",\"City\":\"Austin\",\"ZipCode\":78701}", p["@p0"]);
+        Assert.Equal("{\"City\":\"Austin\",\"Email\":\"a@b.c\",\"ZipCode\":78701}", p["@p0"]);
         Assert.Equal(1, p["@p1"]);
 
-        // Null POCO members are omitted (EF parity: EF's own per-property
-        // JSON_MODIFY insert chain never writes null members).
+        // EF writes null members explicitly in a fresh document (whole-document writes
+        // replace the column like an EF insert, so City:null is present, not omitted).
         var (_, nullOmitted) = Harness.GenerateSingle(b => b
             .Update<Customer>(op => op
                 .Where(x => x.Id == 1)
@@ -46,7 +46,7 @@ public class JsonColumnWriteGoldenSqlTests
                     City = null,
                     ZipCode = 78701
                 })));
-        Assert.Equal("{\"Email\":\"a@b.c\",\"ZipCode\":78701}", Harness.Params(nullOmitted)["@p0"]);
+        Assert.Equal("{\"City\":null,\"Email\":\"a@b.c\",\"ZipCode\":78701}", Harness.Params(nullOmitted)["@p0"]);
 
         // Setting the whole container to null replaces the document with SQL NULL.
         var (nullSql, nullParams) = Harness.GenerateSingle(b => b

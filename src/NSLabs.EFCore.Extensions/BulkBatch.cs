@@ -391,7 +391,7 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
                 operation.Assignments.Add(new BoundAssignment
                 {
                     ContainerColumnName = target.ContainerColumnName,
-                    Value = ModelBinder.SerializeJsonDocument(value)
+                    Value = ModelBinder.SerializeJsonDocument(target.ContainerType, value, target.ContainerIsCollection)
                 });
                 continue;
             }
@@ -563,7 +563,7 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
                 operation.Assignments.Add(new BoundAssignment
                 {
                     ContainerColumnName = target.ContainerColumnName,
-                    Value = ModelBinder.SerializeJsonDocument(value)
+                    Value = ModelBinder.SerializeJsonDocument(target.ContainerType, value, target.ContainerIsCollection)
                 });
                 continue;
             }

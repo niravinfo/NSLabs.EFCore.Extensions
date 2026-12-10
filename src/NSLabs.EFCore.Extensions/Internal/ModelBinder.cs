@@ -1,8 +1,6 @@
 using System.Collections.Concurrent;
 using System.Linq.Expressions;
 using System.Reflection;
-using System.Text.Json;
-using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
@@ -21,7 +19,7 @@ internal static class ModelBinder
 
     private const string GetterKey = ModelScopedCache.KeyPrefix + "ModelBinder:Getter";
 
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<PropertyInfo, Func<object, object?>> _memberGetterCache = new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<MemberInfo, Func<object, object?>> _memberGetterCache = new();
 
     private const string ConverterKey = ModelScopedCache.KeyPrefix + "ModelBinder:Converter";
 
@@ -88,6 +86,19 @@ internal static class ModelBinder
 
         /// <summary>Container column name for JSON writes (whole-document and per-path); null otherwise.</summary>
         public string? ContainerColumnName { get; init; }
+
+        /// <summary>
+        /// The mapped owned/complex container type for whole-document writes (the
+        /// <see cref="MemberResolution.NextType"/> of the whole-container terminal);
+        /// null for scalar and per-path targets. Drives EF-parity serialization.
+        /// </summary>
+        public ITypeBase? ContainerType { get; init; }
+
+        /// <summary>
+        /// True when the whole-document target is a complex collection: the document is a
+        /// JSON array of <see cref="ContainerType"/> elements, not a single object.
+        /// </summary>
+        public bool ContainerIsCollection { get; init; }
 
         /// <summary>Container-relative patch path ("$.City") for per-path writes; null for whole-document writes.</summary>
         public string? JsonPatchPath { get; init; }
@@ -167,7 +178,7 @@ internal static class ModelBinder
 
             case MemberResolutionKind.ComplexMember when resolution.ContainerColumnName is not null:
                 // Whole JSON container document: SET [Contact] = <serialized POCO | NULL>.
-                return new SetTarget { ContainerColumnName = resolution.ContainerColumnName };
+                return new SetTarget { ContainerColumnName = resolution.ContainerColumnName, ContainerType = resolution.NextType, ContainerIsCollection = resolution.ContainerIsCollection };
 
             default:
                 throw new NotSupportedException(
@@ -190,27 +201,48 @@ internal static class ModelBinder
 
     private const string SetTargetHint = "SET targets must resolve to a column of the entity's own table.";
 
-    // Whole-document JSON writes serialize the POCO at bind time, once per operation (never
-    // per row). EF-parity choices (owned-ToJson documents, pinned by the Task 6 goldens and
-    // recorded in the task report; README documentation lands in Task 11):
-    //   - member naming follows the CLR member name and [JsonPropertyName] attributes; the
-    //     same names EF's GetJsonPropertyName() honors (STJ reads the attribute natively);
-    //   - null members are omitted: EF builds fresh documents with per-property JSON_MODIFY
-    //     chains where a NULL new value removes the member, so omitted nulls round-trip the
-    //     document shape EF itself saves.
-    //   - value converters are NOT applied: STJ serializes the CLR values as-is, while EF applies
-    //     per-property converters (e.g. enum-as-string via HasConversion<string>()) when it
-    //     persists ToJson documents. A converted member therefore gets a different JSON shape and
-    //     does not round-trip through EF. Per-path writes call ConvertToProvider and are unaffected;
-    //     for whole-document writes use STJ's [JsonConverter] to match the EF shape when needed.
-    private static readonly JsonSerializerOptions JsonDocumentWriteOptions = new()
-    {
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
-    };
+    // Whole-document JSON writes serialize the instance at bind time, once per operation
+    // (never per row), through JsonDocumentWritePlan: EF's own per-property
+    // JsonValueReaderWriters (converters and provider formats included), EF JSON names and
+    // EF's document layout — the same document EF writes for a ToJson() container. Null
+    // members are written explicitly (EF fresh-document shape); shadow properties are
+    // skipped. See JsonDocumentWritePlan and the DESIGN appendix.
 
     /// <summary>Serializes a whole-document JSON container write value (null stays null = SQL NULL).</summary>
-    internal static object? SerializeJsonDocument(object? value)
-        => value is null ? null : JsonSerializer.Serialize(value, value.GetType(), JsonDocumentWriteOptions);
+    internal static object? SerializeJsonDocument(ITypeBase? containerType, object? value, bool isCollection = false)
+    {
+        if (value is null)
+        {
+            return null;
+        }
+
+        if (containerType is null)
+        {
+            throw new InvalidOperationException(
+                "A whole-document JSON write has no container type metadata; this is an internal consistency error.");
+        }
+
+        if (isCollection)
+        {
+            if (value is string || value is not System.Collections.IEnumerable enumerable)
+            {
+                throw new InvalidOperationException(
+                    $"Cannot serialize a value of type '{value.GetType().Name}' as JSON collection container '{containerType.ClrType.Name}'; " +
+                    "whole-document writes of a complex collection require a collection of the mapped container type (EF serializes the declared shape).");
+            }
+
+            return JsonDocumentWritePlan.GetOrCreate(containerType).WriteArray(enumerable);
+        }
+
+        if (!containerType.ClrType.IsInstanceOfType(value))
+        {
+            throw new InvalidOperationException(
+                $"Cannot serialize a value of type '{value.GetType().Name}' as JSON container '{containerType.ClrType.Name}'; " +
+                "whole-document writes require an instance of the mapped container type (EF serializes the declared shape).");
+        }
+
+        return JsonDocumentWritePlan.GetOrCreate(containerType).Write(value);
+    }
 
     /// <summary>
     /// Per-operation SET-target duplicate guard (pinned rules): the same scalar column twice
@@ -468,7 +500,7 @@ internal static class ModelBinder
         return GetOrCreateGetter(property)(instance);
     }
 
-    private static Func<object, object?> GetOrCreateGetter(IProperty property)
+    internal static Func<object, object?> GetOrCreateGetter(IProperty property)
     {
         // Shadow properties have no CLR member to read; preserve the diagnostic for all
         // entry points (including eager MemberAccessor creation).
@@ -610,21 +642,23 @@ internal static class ModelBinder
         };
     }
 
-    private static Func<object, object?> GetMemberGetter(MemberInfo member)
+    internal static Func<object, object?> GetMemberGetter(MemberInfo member)
     {
-        if (member is not PropertyInfo propertyInfo || propertyInfo.DeclaringType is null)
+        if (member is not (PropertyInfo or FieldInfo) || member.DeclaringType is null)
         {
             throw new InvalidOperationException($"Member '{member.Name}' cannot be read from an entity instance.");
         }
 
         // CLR-metadata-keyed static cache (permitted by the caching policy: MemberInfo keys,
         // no EF model objects captured; same lifetime class as ExpressionEvaluatorCache).
-        return _memberGetterCache.GetOrAdd(propertyInfo, static p =>
+        return _memberGetterCache.GetOrAdd(member, static m =>
         {
             var instanceParam = Expression.Parameter(typeof(object), "container");
-            var typedInstance = Expression.Convert(instanceParam, p.DeclaringType!);
-            var propertyAccess = Expression.Property(typedInstance, p);
-            var boxed = Expression.Convert(propertyAccess, typeof(object));
+            var typedInstance = Expression.Convert(instanceParam, m.DeclaringType!);
+            MemberExpression access = m is PropertyInfo propertyInfo
+                ? Expression.Property(typedInstance, propertyInfo)
+                : Expression.Field(typedInstance, (FieldInfo)m);
+            var boxed = Expression.Convert(access, typeof(object));
             return Expression.Lambda<Func<object, object?>>(boxed, instanceParam).Compile();
         });
     }
