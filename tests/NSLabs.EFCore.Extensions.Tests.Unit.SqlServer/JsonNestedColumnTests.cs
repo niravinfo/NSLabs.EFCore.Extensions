@@ -17,7 +17,18 @@ public sealed class NestedJsonCustomer
 public sealed class NestedJsonContact
 {
     public string Email { get; set; } = "";
+    public DateTime Created { get; set; }
     public NestedJsonAddress Nested { get; set; } = new();
+}
+
+// Navigation source into a target carrying the nested JSON container above.
+public sealed class NavJsonSource
+{
+    public int Id { get; set; }
+    public string Name { get; set; } = "";
+    public int Score { get; set; }
+    public int CustomerId { get; set; }
+    public NestedJsonCustomer? Customer { get; set; }
 }
 
 public sealed class NestedJsonAddress
@@ -58,6 +69,13 @@ public sealed class NestedJsonDbContext(DbContextOptions<NestedJsonDbContext> op
                 contact.ToJson();
                 contact.ComplexProperty(x => x.Nested);
             });
+        });
+
+        modelBuilder.Entity<NavJsonSource>(e =>
+        {
+            e.ToTable("NavJsonSources");
+            e.HasKey(x => x.Id);
+            e.HasOne(x => x.Customer).WithMany().HasForeignKey(x => x.CustomerId);
         });
 
         modelBuilder.Entity<OwnedNestedCustomer>(e =>
@@ -136,6 +154,37 @@ public class JsonNestedColumnTests
             "SET @rc0 = @@ROWCOUNT; " +
             "SELECT @rc0 AS Op0;",
             sql);
+    }
+
+    [Fact]
+    public void Nested_json_scalar_read_through_navigation_uses_full_path()
+    {
+        var (sql, _) = Generate(b => b
+            .Update<NavJsonSource>(op => op
+                .Where(x => x.Id == 1)
+                .Set(x => x.Name, x => x.Customer!.Contact!.Nested.City)));
+
+        Assert.Equal(
+            "DECLARE @rc0 int; " +
+            "UPDATE [NavJsonSources] SET [Name] = (SELECT JSON_VALUE([n0].[Contact], '$.Nested.City') " +
+            "FROM [NestedJsonCustomers] AS [n0] WHERE [n0].[Id] = [NavJsonSources].[CustomerId]) " +
+            "WHERE [Id] = @p0; " +
+            "SET @rc0 = @@ROWCOUNT; " +
+            "SELECT @rc0 AS Op0;",
+            sql);
+    }
+
+    [Fact]
+    public void Json_scalar_member_through_navigation_throws()
+    {
+        var ex = Record.Exception(() => Generate(b => b
+            .Update<NavJsonSource>(op => op
+                .Where(x => x.Id == 1)
+                .Set(x => x.Score, x => x.Customer!.Contact!.Created.Year))));
+
+        var invalid = Assert.IsType<InvalidOperationException>(ex);
+        Assert.Contains("is not part of the EF model", invalid.Message);
+        Assert.Contains("Year", invalid.Message);
     }
 
     [Fact]

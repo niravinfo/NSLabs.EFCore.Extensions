@@ -1,4 +1,5 @@
 using System.Linq.Expressions;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
 
 namespace NSLabs.EFCore.Extensions.Internal;
@@ -144,9 +145,13 @@ internal static class SetExpressionTranslator
     /// into nested <see cref="SqlNavigationNode"/>s: each reference hop wraps the remaining
     /// tail resolved against the related entity, until a terminal scalar column. Complex
     /// hops inside the tail continue the walk (they flatten into related-table columns);
-    /// JSON terminals stay a later tier and throw the generic diagnostic.
+    /// members nested inside a JSON container accumulate the container-relative path prefix
+    /// the root walk (<see cref="EntityMemberResolver.ResolveChain"/>) builds, so a nested
+    /// JSON scalar reads at its full path, and a JSON scalar with further members throws
+    /// instead of silently truncating the chain. Whole JSON containers keep the generic
+    /// diagnostic.
     /// </summary>
-    private static SqlNode TranslateNavigationTail(ITypeBase departure, IReadOnlyList<System.Reflection.MemberInfo> chain, int index, MemberExpression member)
+    private static SqlNode TranslateNavigationTail(ITypeBase departure, IReadOnlyList<System.Reflection.MemberInfo> chain, int index, MemberExpression member, string? jsonContainerMember = null, string? jsonPrefix = null)
     {
         if (index < 0 || index >= chain.Count)
         {
@@ -185,7 +190,25 @@ internal static class SetExpressionTranslator
             }
 
             case MemberResolutionKind.ComplexMember:
-                return TranslateNavigationTail(hop.NextType!, chain, index + 1, member);
+            {
+                // Mirror ResolveChain's container bookkeeping: the first JSON container hop
+                // is the column (it travels on the terminal hop), not a path segment; every
+                // nested complex hop after it is one prefix segment. The state resets at
+                // each navigation hop because the inner tail reads a different table.
+                var containerMember = jsonContainerMember;
+                var prefix = jsonPrefix;
+                if (containerMember is null && hop.ContainerColumnName is not null && hop.JsonPath is { } containerName)
+                {
+                    containerMember = containerName;
+                }
+                else if (containerMember is not null)
+                {
+                    var segment = hop.NextType?.GetJsonPropertyName() ?? chain[index].Name;
+                    prefix = prefix is null ? segment : prefix + "." + segment;
+                }
+
+                return TranslateNavigationTail(hop.NextType!, chain, index + 1, member, containerMember, prefix);
+            }
 
             case MemberResolutionKind.CollectionNavigation:
                 throw new NotSupportedException(
@@ -193,8 +216,20 @@ internal static class SetExpressionTranslator
 
             case MemberResolutionKind.JsonScalar:
                 // JSON scalar terminal inside a navigation tail: the value read composes
-                // inside the correlated subquery like any other terminal (nav + JSON).
-                return ToJsonValueNode(hop);
+                // inside the correlated subquery like any other terminal (nav + JSON), at
+                // the full container-relative path accumulated above. A JSON scalar is
+                // terminal: further members (e.g. x.Order.Contact.Created.Year) would
+                // silently truncate the chain, so throw the same mid-chain diagnostic
+                // the root walk and the ScalarColumn guard above use.
+                if (index != chain.Count - 1)
+                {
+                    throw new InvalidOperationException(
+                        $"Property '{departure.DisplayName()}.{chain[index + 1].Name}' is not part of the EF model and cannot be used in bulk operations.");
+                }
+
+                return jsonPrefix is null
+                    ? ToJsonValueNode(hop)
+                    : ToJsonValueNode(hop with { JsonPath = "$." + jsonPrefix + "." + hop.JsonPath!.Substring(2) });
 
             default:
                 // Whole JSON container terminal: JSON writes are a later tier; keep the generic diagnostic.
