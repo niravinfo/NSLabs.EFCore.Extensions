@@ -504,8 +504,13 @@ internal static class ModelBinder
     {
         if (property.ValueGenerated != ValueGenerated.Never)
         {
+            // A flattened complex-type scalar declares on an IComplexType, not an entity:
+            // fall back to the property name so the diagnostic is never message-less.
+            var columnName = property.DeclaringType as IEntityType is { } entity
+                ? GetColumnName(property, entity)
+                : property.Name;
             throw new InvalidOperationException(
-                $"Column '{GetColumnName(property, property.DeclaringType as IEntityType ?? throw new InvalidOperationException())}' for property '{property.Name}' is store-generated and cannot be assigned by bulk operations.");
+                $"Column '{columnName}' for property '{property.Name}' is store-generated and cannot be assigned by bulk operations.");
         }
     }
 
@@ -611,7 +616,10 @@ internal static class ModelBinder
                 continue;
             }
 
-            var complexGetter = ChainGetter(containerGetter, complexProperty.PropertyInfo);
+            // Field-backed complex containers must read through the backing field, the
+            // same resolution JsonDocumentWritePlan uses for JSON members; a null member
+            // would silently degrade to the identity getter and fail with a cast at bind.
+            var complexGetter = ChainGetter(containerGetter, (MemberInfo?)complexProperty.PropertyInfo ?? complexProperty.FieldInfo);
             CollectFlattenedValueColumns(rootEntity, complexProperty.ComplexType, complexGetter, visitedEntities, ref result);
 
             foreach (var property in complexProperty.ComplexType.GetProperties())
@@ -650,7 +658,7 @@ internal static class ModelBinder
                 continue;
             }
 
-            var ownedGetter = ChainGetter(containerGetter, navigation.PropertyInfo);
+            var ownedGetter = ChainGetter(containerGetter, (MemberInfo?)navigation.PropertyInfo ?? navigation.FieldInfo);
             CollectFlattenedValueColumns(rootEntity, target, ownedGetter, visitedEntities, ref result);
 
             foreach (var property in target.GetProperties())
@@ -663,13 +671,11 @@ internal static class ModelBinder
         }
     }
 
-    private static Func<object, object?> ChainGetter(Func<object, object?> previous, MemberInfo? member)
+    private static Func<object, object?> ChainGetter(Func<object, object?> previous, MemberInfo member)
     {
-        if (member is null)
-        {
-            return previous;
-        }
-
+        // The member is resolved by the callers via PropertyInfo ?? FieldInfo, so it is
+        // never null; a null would previously fall back to the identity getter and fail
+        // with an InvalidCastException at bind instead of a diagnosable error.
         var next = GetMemberGetter(member);
         return instance =>
         {

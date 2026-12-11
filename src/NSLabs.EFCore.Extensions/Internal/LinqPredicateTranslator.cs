@@ -156,7 +156,17 @@ internal static class LinqPredicateTranslator
     }
 
     private static SqlNode AsBooleanPredicate(SqlNode node)
-        => node is SqlColumnNode column ? new SqlBooleanNode(column.Property) : node;
+        => node switch
+        {
+            SqlColumnNode column => new SqlBooleanNode(column.Property),
+            // A bare bool JSON read must not land in a boolean context raw: SQL Server
+            // rejects a non-predicate there. Compare against one TRUE parameter, the
+            // same shape the column wrap gives ("[Col] = 1"); the other providers emit
+            // a native bool parameter, so they all agree without special-casing.
+            SqlJsonValueNode json when json.ScalarProperty.ClrType == typeof(bool) || json.ScalarProperty.ClrType == typeof(bool?)
+                => new SqlBinaryNode(SqlBinaryOperator.Equal, json, new SqlParameterNode(true)),
+            _ => node
+        };
 
     private static SqlNode TranslateMember(MemberExpression member, IEntityType entityType, ParameterExpression entityParameter)
     {

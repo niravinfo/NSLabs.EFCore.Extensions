@@ -181,6 +181,26 @@ public class JsonColumnGoldenSqlTests
         Assert.Equal("Shipped", p["@p1"]);
     }
 
+    // Bare bool JSON read in a boolean context: wrapped as a comparison against one
+    // typed TRUE parameter (a raw read is legal-in-PG but invalid on SQL Server; the
+    // comparison shapes agree across all three providers).
+    [Fact]
+    public void Json_bool_read_in_Where_compares_to_true()
+    {
+        var (sql, parameters) = NpgsqlHarness.GenerateSingle(b => b
+            .Update<JsonEnumCustomer>(op => op
+                .Where(x => x.Contact.Vip)
+                .Set(x => x.Name, "vip")));
+
+        Assert.Equal(
+            "UPDATE \"JsonEnumCustomers\" SET \"Name\" = @p0 " +
+            "WHERE CAST(\"Contact\"->>'Vip' AS boolean) = @p1;",
+            sql);
+        var p = NpgsqlHarness.Params(parameters);
+        Assert.Equal("vip", p["@p0"]);
+        Assert.Equal(true, p["@p1"]);
+    }
+
     [Fact]
     public void Json_enum_as_string_equality_in_SET_rhs_converts_parameter()
     {

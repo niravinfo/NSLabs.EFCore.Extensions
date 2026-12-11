@@ -188,7 +188,9 @@ public sealed class JsonDocumentParityTests
     {
         var document = Serialize<FieldOwner>("Contact", new FieldContact());
 
-        Assert.Contains("\"_note\":\"N\"", document);
+        // Exact shape: EF name sort (Name before _note); the header comment pins the
+        // field-backed headline behavior, so assert the whole document.
+        Assert.Equal("{\"Name\":null,\"_note\":\"N\"}", document);
     }
 
     [Fact]
@@ -234,8 +236,9 @@ public sealed class JsonDocumentParityTests
 
         var document = Serialize<ParityCustomer>("Contact", contact);
 
-        Assert.Contains("\"Tags\":[]", document);
-        Assert.Contains("\"Lines\":[]", document);
+        // Exact shape: an empty collection stays an explicit JSON array, never null (a
+        // headline spec goal), so assert the whole document.
+        Assert.Equal("{\"City\":null,\"email_addr\":\"a@b.c\",\"Status\":\"Shipped\",\"Tags\":[],\"zip_code\":0,\"Address\":null,\"Lines\":[]}", document);
     }
 
     [Fact]

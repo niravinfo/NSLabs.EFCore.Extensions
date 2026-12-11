@@ -100,6 +100,8 @@ public class JsonEnumContact
     public string? City { get; set; }
 
     public OrderStatus Status { get; set; }
+
+    public bool Vip { get; set; }
 }
 
 public class JsonEnumCustomer

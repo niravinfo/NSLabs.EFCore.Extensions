@@ -423,9 +423,13 @@ holding values referencing, EF model metadata must never outlive the model.
   threads from a cold cache and asserts every concurrent read equals EF's own metadata
   answers.
 - **Enforcement in CI**: `ModelScopedCacheLifetimeTests` builds throwaway models, warms
-  every cache, drops all references, forces GC, and asserts every `WeakReference` probe is
-  dead. The test was proven sensitive by failing against the pre-retrofit implementation
-  (stash control experiment).
+  the model-scoped cache infrastructure through one real production translation (scalar
+  Where + Set: table, column, converter, getter and member-hop caches), drops all
+  references, forces GC, and asserts every `WeakReference` probe is dead. It does not
+  exercise every cache *consumer* (e.g. JSON write plans and navigation-tail translation
+  are outside its warm loop), so it pins the model-lifetime policy, not full-feature
+  coverage. The test was proven sensitive by failing against the pre-retrofit
+  implementation (stash control experiment).
 - **Honest boundary: EF's own retention**: EF Core 10/11 pins one internal service
   provider per **distinct `DbContextOptions`** in a static `ServiceProviderCache`, forever
   (reproduced with a plain EF scratch app, zero NSLabs code). That retention is EF's, not
@@ -473,6 +477,10 @@ SET [Contact] =                   SET "Contact" =                           SET 
   comparisons coerce under SQLite's flexible typing); PostgreSQL **CASTs** (`->>` returns
   text and PG has no implicit text/integer comparison operator; efcore.pg#3784
   corroborates). Paths convert `$`-form to PG's `{A,B}` array literal.
+- **Verification modality**: nested-tier and JSON SQL is executed against live servers by
+  the integration suite on SQL Server and SQLite only; for PostgreSQL the shapes above
+  (path reads, `to_jsonb` patching, STRICT-null semantics) are pinned by golden-SQL unit
+  tests, not live execution.
 
 ### 9.4 Upsert INSERT flattened-columns fix
 

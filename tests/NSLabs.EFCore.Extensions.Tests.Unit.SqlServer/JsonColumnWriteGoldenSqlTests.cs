@@ -4,8 +4,9 @@ namespace NSLabs.EFCore.Extensions.Tests.Unit.SqlServer;
 
 // Tier 3: JSON column writes (SQL Server); whole-document replacement and per-path
 // JSON_MODIFY patches, mirroring EF's own JSON_MODIFY nesting for owned-ToJson
-// containers. Whole-document SET serializes the POCO at bind time (System.Text.Json,
-// static options); per-path SET folds all paths of one container into a single
+// containers. Whole-document SET serializes the container at bind time through
+// JsonDocumentWritePlan (EF's own JSON value writers, EF JSON names and EF document
+// layout); per-path SET folds all paths of one container into a single
 // nested JSON_MODIFY chain at the first path-Set's position (inner = first Set).
 // A NULL patch parameter pins JSON_MODIFY's own documented removal semantics.
 public class JsonColumnWriteGoldenSqlTests
@@ -286,5 +287,38 @@ public class JsonColumnWriteGoldenSqlTests
             "SELECT @rc1 AS Op1;",
             second);
         Assert.Equal(2, chunks[1].Parameters.Count);
+    }
+
+}
+
+// The computed (lambda) whole-document SET fence: enforced at bind in BulkBatch for
+// Update Set(...) and Upsert Update(...). A whole container document is serialized at
+// bind time, so it cannot be the result of a computed SQL expression; the plan explains
+// the rule to the caller instead.
+public class JsonComputedWholeDocumentFenceTests
+{
+    [Fact]
+    public void Computed_whole_document_set_throws()
+    {
+        var ex = Record.Exception(() => Harness.GenerateSingle(b => b
+            .Update<Customer>(op => op
+                .Where(x => x.Id == 1)
+                .Set(x => x.Contact, x => x.Contact))));
+
+        Assert.IsType<NotSupportedException>(ex);
+        Assert.Contains("Computed SET expressions are not supported for the whole JSON container 'Contact'", ex.Message);
+    }
+
+    [Fact]
+    public void Computed_whole_document_upsert_update_throws()
+    {
+        var ex = Record.Exception(() => Harness.GenerateSingle(b => b
+            .Upsert<Customer>(u => u
+                .MatchOn(x => x.Id)
+                .Update(x => x.Contact, x => x.Contact)
+                .Insert(new Customer { Id = 1, Code = "C1", Name = "N1" }))));
+
+        Assert.IsType<NotSupportedException>(ex);
+        Assert.Contains("Computed update expressions are not supported for the whole JSON container 'Contact'", ex.Message);
     }
 }

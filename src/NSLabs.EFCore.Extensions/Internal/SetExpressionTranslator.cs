@@ -250,9 +250,23 @@ internal static class SetExpressionTranslator
     private static SqlNode AsBooleanPredicate(SqlNode node)
         => node switch
         {
-            SqlColumnNode col when col.Property.ClrType == typeof(bool) || col.Property.ClrType == typeof(bool?) => new SqlBooleanNode(col.Property),
+            SqlColumnNode col when IsBoolClrType(col.Property.ClrType) => new SqlBooleanNode(col.Property),
+            // A bare bool JSON read or navigation subquery must not land in a boolean
+            // context raw: SQL Server rejects a non-predicate there (CASE WHEN / NOT /
+            // AND / OR). Compare it against one TRUE parameter, the same shape the
+            // column wrap gives via SqlBooleanNode ("[Col] = 1"). PostgreSQL/SQLite
+            // also accept the comparison, so no provider special-casing is needed.
+            SqlJsonValueNode json when IsBoolClrType(json.ScalarProperty.ClrType) => TrueComparison(node),
+            SqlNavigationNode { Inner: SqlColumnNode terminal } when IsBoolClrType(terminal.Property.ClrType) => TrueComparison(node),
+            SqlNavigationNode { Inner: SqlJsonValueNode navJson } when IsBoolClrType(navJson.ScalarProperty.ClrType) => TrueComparison(node),
             _ => node
         };
+
+    private static bool IsBoolClrType(Type type)
+        => type == typeof(bool) || type == typeof(bool?);
+
+    private static SqlNode TrueComparison(SqlNode node)
+        => new SqlBinaryNode(SqlBinaryOperator.Equal, node, new SqlParameterNode(true));
 
     private static SqlNode TranslateMethodCall(MethodCallExpression call, IEntityType entityType, ParameterExpression entityParameter)
     {

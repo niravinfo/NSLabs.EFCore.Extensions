@@ -34,8 +34,6 @@ internal sealed class BoundAssignment
     public SqlNode? ValueExpression { get; init; }
 
     public bool IsComputed => ValueExpression is not null;
-
-    public bool IsJsonWrite => ContainerColumnName is not null;
 }
 
 internal sealed class BoundUpsertRow

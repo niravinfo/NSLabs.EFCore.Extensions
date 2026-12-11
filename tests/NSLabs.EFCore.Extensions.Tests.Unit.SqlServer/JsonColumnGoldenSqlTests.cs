@@ -219,6 +219,73 @@ public class JsonColumnGoldenSqlTests
         Assert.Equal("Shipped", p["@p1"]);
     }
 
+    // Bare bool JSON terminals (a lone JSON bool in Where, a ! negation, or a ?:
+    // test in a computed SET) must emit a comparison, never a raw read in a boolean
+    // context: SQL Server rejects a non-predicate there (PG/SQLite tolerate the raw
+    // shape; the comparison is valid on all three). The wrap is one typed TRUE
+    // parameter, mirroring what a bool column gets through SqlBooleanNode ("[Col] = 1").
+    [Fact]
+    public void Json_bool_read_in_Where_compares_to_true()
+    {
+        var (sql, parameters) = Harness.GenerateSingle(b => b
+            .Update<JsonEnumCustomer>(op => op
+                .Where(x => x.Contact.Vip)
+                .Set(x => x.Name, "vip")));
+
+        Assert.Equal(
+            "DECLARE @rc0 int; " +
+            "UPDATE [JsonEnumCustomers] SET [Name] = @p0 " +
+            "WHERE CAST(JSON_VALUE([Contact], '$.Vip') AS bit) = @p1; " +
+            "SET @rc0 = @@ROWCOUNT; " +
+            "SELECT @rc0 AS Op0;",
+            sql);
+        var p = Harness.Params(parameters);
+        Assert.Equal("vip", p["@p0"]);
+        Assert.Equal(true, p["@p1"]);
+    }
+
+    [Fact]
+    public void Negated_json_bool_read_in_Where_compares_to_true()
+    {
+        var (sql, parameters) = Harness.GenerateSingle(b => b
+            .Update<JsonEnumCustomer>(op => op
+                .Where(x => !x.Contact.Vip)
+                .Set(x => x.Name, "std")));
+
+        Assert.Equal(
+            "DECLARE @rc0 int; " +
+            "UPDATE [JsonEnumCustomers] SET [Name] = @p0 " +
+            "WHERE NOT (CAST(JSON_VALUE([Contact], '$.Vip') AS bit) = @p1); " +
+            "SET @rc0 = @@ROWCOUNT; " +
+            "SELECT @rc0 AS Op0;",
+            sql);
+        var p = Harness.Params(parameters);
+        Assert.Equal("std", p["@p0"]);
+        Assert.Equal(true, p["@p1"]);
+    }
+
+    [Fact]
+    public void Json_bool_in_SET_conditional_compares_to_true()
+    {
+        var (sql, parameters) = Harness.GenerateSingle(b => b
+            .Update<JsonEnumCustomer>(op => op
+                .Where(x => x.Id == 1)
+                .Set(x => x.Name, x => x.Contact.Vip ? "vip" : "std")));
+
+        Assert.Equal(
+            "DECLARE @rc0 int; " +
+            "UPDATE [JsonEnumCustomers] SET [Name] = CASE WHEN CAST(JSON_VALUE([Contact], '$.Vip') AS bit) = @p0 THEN @p1 ELSE @p2 END " +
+            "WHERE [Id] = @p3; " +
+            "SET @rc0 = @@ROWCOUNT; " +
+            "SELECT @rc0 AS Op0;",
+            sql);
+        var p = Harness.Params(parameters);
+        Assert.Equal(true, p["@p0"]);
+        Assert.Equal("vip", p["@p1"]);
+        Assert.Equal("std", p["@p2"]);
+        Assert.Equal(1, p["@p3"]);
+    }
+
     [Fact]
     public void Json_enum_as_string_equality_in_SET_rhs_converts_parameter()
     {
