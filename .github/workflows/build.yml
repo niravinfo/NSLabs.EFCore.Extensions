@@ -1,9 +1,13 @@
 name: Build
 
 on:
-  push:
-    branches: [main]
+  pull_request:
   workflow_dispatch:
+    inputs:
+      pack:
+        description: "Run the Pack job"
+        type: boolean
+        default: true
 
 # No special permissions needed for build verification
 permissions:
@@ -52,6 +56,9 @@ jobs:
 
   pack:
     name: Pack (verify packaging)
+    # Default true: PR-triggered runs have no dispatch inputs, so pack runs there;
+    # manual dispatches can skip it by setting the pack input to false.
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.pack }}
     needs: build
     runs-on: ubuntu-latest
 
