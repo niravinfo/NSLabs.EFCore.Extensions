@@ -433,6 +433,15 @@ internal static class SetExpressionTranslator
                 return SqlNullCheckNode.ForNavigation(navL, isNotNull: isNotEqual);
             if (rightNode is SqlNavigationNode navR && leftNode is SqlParameterNode ln && ln.Value is null)
                 return SqlNullCheckNode.ForNavigation(navR, isNotNull: isNotEqual);
+
+            // Non-null JSON comparisons convert the parameter through the terminal
+            // scalar's converter, exactly like the column handling below: the stored
+            // JSON representation is the provider value (enum-as-string: "Shipped").
+            // (Parameters reach here enum-normalized to ints; the helper reconstructs.)
+            if (leftNode is SqlJsonValueNode jsonLCmp && rightNode is SqlParameterNode rightJsonParam && rightJsonParam.Value is not null)
+                rightNode = new SqlParameterNode(ModelBinder.ConvertJsonComparisonParameter(jsonLCmp.ScalarProperty, rightJsonParam.Value));
+            else if (rightNode is SqlJsonValueNode jsonRCmp && leftNode is SqlParameterNode leftJsonParam && leftJsonParam.Value is not null)
+                leftNode = new SqlParameterNode(ModelBinder.ConvertJsonComparisonParameter(jsonRCmp.ScalarProperty, leftJsonParam.Value));
             
             // Value converter handling for Equal/NotEqual
             if (leftNode is SqlColumnNode leftCol && leftCol.ConvertedInTree && rightNode is SqlParameterNode rightParam && rightParam.Value is not null
@@ -492,6 +501,10 @@ internal static class SetExpressionTranslator
                     rightNode = new SqlParameterNode(ModelBinder.ConvertToProvider(lcc.Property, rpm.Value));
                 else if (rightNode is SqlColumnNode rcc && !rcc.ConvertedInTree && leftNode is SqlParameterNode lpm && lpm.Value is not null)
                     leftNode = new SqlParameterNode(ModelBinder.ConvertToProvider(rcc.Property, lpm.Value));
+                else if (leftNode is SqlJsonValueNode jsonLRel && rightNode is SqlParameterNode rpmJson && rpmJson.Value is not null)
+                    rightNode = new SqlParameterNode(ModelBinder.ConvertJsonComparisonParameter(jsonLRel.ScalarProperty, rpmJson.Value));
+                else if (rightNode is SqlJsonValueNode jsonRRel && leftNode is SqlParameterNode lpmJson && lpmJson.Value is not null)
+                    leftNode = new SqlParameterNode(ModelBinder.ConvertJsonComparisonParameter(jsonRRel.ScalarProperty, lpmJson.Value));
             }
 
             // Value-converter for arithmetic (existing logic)

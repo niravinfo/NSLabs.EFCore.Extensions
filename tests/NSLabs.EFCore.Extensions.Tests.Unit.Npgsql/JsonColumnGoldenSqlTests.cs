@@ -160,4 +160,43 @@ public class JsonColumnGoldenSqlTests
         Assert.Contains("is not part of the EF model", ex.Message);
         Assert.Contains("Length", ex.Message);
     }
+
+    // Enum-as-string JSON scalar: EF stores "Shipped" (text) in the JSON document, so the
+    // comparison parameter must go through the property's value converter, exactly like a
+    // column comparison; a raw enum parameter can never match (or errors against) the text.
+    [Fact]
+    public void Json_enum_as_string_equality_in_Where_converts_parameter()
+    {
+        var (sql, parameters) = NpgsqlHarness.GenerateSingle(b => b
+            .Update<JsonEnumCustomer>(op => op
+                .Where(x => x.Contact.Status == OrderStatus.Shipped)
+                .Set(x => x.Name, "z")));
+
+        Assert.Equal(
+            "UPDATE \"JsonEnumCustomers\" SET \"Name\" = @p0 " +
+            "WHERE CAST(\"Contact\"->>'Status' AS text) = @p1;",
+            sql);
+        var p = NpgsqlHarness.Params(parameters);
+        Assert.Equal("z", p["@p0"]);
+        Assert.Equal("Shipped", p["@p1"]);
+    }
+
+    [Fact]
+    public void Json_enum_as_string_equality_in_SET_rhs_converts_parameter()
+    {
+        var (sql, parameters) = NpgsqlHarness.GenerateSingle(b => b
+            .Update<JsonEnumCustomer>(op => op
+                .Where(x => x.Id == 1)
+                .Set(x => x.Name, x => x.Contact.Status == OrderStatus.Shipped ? "yes" : "no")));
+
+        Assert.Equal(
+            "UPDATE \"JsonEnumCustomers\" SET \"Name\" = CASE WHEN CAST(\"Contact\"->>'Status' AS text) = @p0 THEN @p1 ELSE @p2 END " +
+            "WHERE \"Id\" = @p3;",
+            sql);
+        var p = NpgsqlHarness.Params(parameters);
+        Assert.Equal("Shipped", p["@p0"]);
+        Assert.Equal("yes", p["@p1"]);
+        Assert.Equal("no", p["@p2"]);
+        Assert.Equal(1, p["@p3"]);
+    }
 }

@@ -100,6 +100,18 @@ internal static class LinqPredicateTranslator
                     return SqlNullCheckNode.Json(jsonRight, isNotNull: isNotEqual);
                 }
 
+                // Non-null JSON comparisons convert the parameter through the terminal
+                // scalar's converter, exactly like the column branches above: the stored
+                // JSON representation is the provider value (enum-as-string: "Shipped").
+                if (left is SqlJsonValueNode jsonLeftCmp && right is SqlParameterNode jsonRightCmpParam && jsonRightCmpParam.Value is not null)
+                {
+                    right = new SqlParameterNode(ModelBinder.ConvertJsonComparisonParameter(jsonLeftCmp.ScalarProperty, jsonRightCmpParam.Value));
+                }
+                else if (right is SqlJsonValueNode jsonRightCmp && left is SqlParameterNode jsonLeftCmpParam && jsonLeftCmpParam.Value is not null)
+                {
+                    left = new SqlParameterNode(ModelBinder.ConvertJsonComparisonParameter(jsonRightCmp.ScalarProperty, jsonLeftCmpParam.Value));
+                }
+
                 return new SqlBinaryNode(ToOperator(node.NodeType), left, right);
 
             case ExpressionType.LessThan:
@@ -115,6 +127,14 @@ internal static class LinqPredicateTranslator
                          && left is SqlParameterNode lfParam && lfParam.Value is not null)
                 {
                     left = new SqlParameterNode(ModelBinder.ConvertToProvider(rtColumn.Property, lfParam.Value));
+                }
+                else if (left is SqlJsonValueNode jsonLeftRel && right is SqlParameterNode rtJsonParam && rtJsonParam.Value is not null)
+                {
+                    right = new SqlParameterNode(ModelBinder.ConvertJsonComparisonParameter(jsonLeftRel.ScalarProperty, rtJsonParam.Value));
+                }
+                else if (right is SqlJsonValueNode jsonRightRel && left is SqlParameterNode lfJsonParam && lfJsonParam.Value is not null)
+                {
+                    left = new SqlParameterNode(ModelBinder.ConvertJsonComparisonParameter(jsonRightRel.ScalarProperty, lfJsonParam.Value));
                 }
 
                 return new SqlBinaryNode(ToOperator(node.NodeType), left, right);

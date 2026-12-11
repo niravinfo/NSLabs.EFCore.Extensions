@@ -95,6 +95,22 @@ public class ContactInfo
     public int ZipCode { get; set; }
 }
 
+public class JsonEnumContact
+{
+    public string? City { get; set; }
+
+    public OrderStatus Status { get; set; }
+}
+
+public class JsonEnumCustomer
+{
+    public int Id { get; set; }
+
+    public string Name { get; set; } = "";
+
+    public JsonEnumContact? Contact { get; set; }
+}
+
 public class CustomerComp
 {
     public string Code1 { get; set; } = "";
@@ -148,6 +164,8 @@ public class TestDbContext : DbContext
     public DbSet<CustomerComp> CustomerComps => Set<CustomerComp>();
 
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
+
+    public DbSet<JsonEnumCustomer> JsonEnumCustomers => Set<JsonEnumCustomer>();
 
     protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
     {
@@ -205,6 +223,17 @@ public class TestDbContext : DbContext
             entity.HasKey(x => x.Id);
             entity.OwnsOne(x => x.Profile);
             entity.OwnsOne(x => x.Contact, b => b.ToJson());
+        });
+
+        modelBuilder.Entity<JsonEnumCustomer>(entity =>
+        {
+            entity.ToTable("JsonEnumCustomers");
+            entity.HasKey(x => x.Id);
+            entity.OwnsOne(x => x.Contact, b =>
+            {
+                b.ToJson();
+                b.Property(x => x.Status).HasConversion<string>();
+            });
         });
 
         modelBuilder.Entity<CustomerComp>(entity =>

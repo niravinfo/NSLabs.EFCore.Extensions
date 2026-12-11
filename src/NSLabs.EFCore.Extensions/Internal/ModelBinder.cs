@@ -428,6 +428,42 @@ internal static class ModelBinder
     }
 
     /// <summary>
+    /// Converts a comparison parameter against a JSON-mapped scalar the same way a
+    /// column comparison would: the stored JSON representation is the converter's
+    /// provider value (enum-as-string stores "Shipped"), so a raw CLR parameter can
+    /// never match it. Parameters produced by the SET translator arrive with enums
+    /// already normalized to their underlying type, so an enum-typed property first
+    /// reconstructs the enum value. A parameter whose type does not match the
+    /// property's CLR type at all (a numeric promotion or cast in the tree) is left
+    /// untouched, mirroring the column branches' ConvertedInTree handling.
+    /// </summary>
+    public static object? ConvertJsonComparisonParameter(IProperty property, object? value)
+    {
+        if (value is null)
+        {
+            return null;
+        }
+
+        var clrType = Nullable.GetUnderlyingType(property.ClrType) ?? property.ClrType;
+        if (clrType.IsEnum && !clrType.IsInstanceOfType(value))
+        {
+            var underlyingType = Enum.GetUnderlyingType(clrType);
+            if (!underlyingType.IsInstanceOfType(value))
+            {
+                return value;
+            }
+
+            value = Enum.ToObject(clrType, value);
+        }
+        else if (!property.ClrType.IsInstanceOfType(value))
+        {
+            return value;
+        }
+
+        return ConvertToProvider(property, value);
+    }
+
+    /// <summary>
     /// Resolved accessor (getter + converter) for a property. Model-scoped and immutable;
     /// create once per batch/member-plan and reuse it across rows.
     /// </summary>
