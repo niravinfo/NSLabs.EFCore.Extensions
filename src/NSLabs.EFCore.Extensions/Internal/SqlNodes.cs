@@ -74,6 +74,19 @@ internal sealed class SqlNullCheckNode(IProperty property, bool isNotNull) : Sql
 
     public static SqlNullCheckNode Json(SqlJsonValueNode json, bool isNotNull)
         => new(null!, isNotNull) { JsonValue = json };
+
+    /// <summary>
+    /// When set, the IS [NOT] NULL applies to this navigation subquery (a scalar
+    /// read through a reference navigation reads NULL when no related row matches)
+    /// instead of a column; <see cref="Property"/> is then unused. Produced by the
+    /// SET translator's == null / != null handling over
+    /// <see cref="SqlNavigationNode"/> operands, where a bare = @null comparison
+    /// over the subquery would be UNKNOWN for every row.
+    /// </summary>
+    public SqlNavigationNode? Navigation { get; init; }
+
+    public static SqlNullCheckNode ForNavigation(SqlNavigationNode navigation, bool isNotNull)
+        => new(null!, isNotNull) { Navigation = navigation };
 }
 
 internal sealed class SqlUnaryNode(SqlUnaryOperator op, SqlNode inner) : SqlNode

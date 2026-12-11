@@ -541,6 +541,12 @@ internal static class SqliteSqlGenerator
                     EmitJsonScalar(sql, jsonNull, alias);
                     sql.Append(nullCheck.IsNotNull ? " IS NOT NULL" : " IS NULL");
                     break;
+                case SqlNullCheckNode { Navigation: { } navNull } nullCheck:
+                    // IS [NOT] NULL over the navigation subquery: the null test applies
+                    // to the subquery result (NULL when no related row matches).
+                    EmitNavigation(sql, navNull, entityType, alias);
+                    sql.Append(nullCheck.IsNotNull ? " IS NOT NULL" : " IS NULL");
+                    break;
 
                 case SqlNullCheckNode nullCheck:
                     AppendAlias(sql, alias);

@@ -391,6 +391,13 @@ internal static class SetExpressionTranslator
                 return SqlNullCheckNode.Json(jsonL, isNotNull: isNotEqual);
             if (rightNode is SqlJsonValueNode jsonR && leftNode is SqlParameterNode lj && lj.Value is null)
                 return SqlNullCheckNode.Json(jsonR, isNotNull: isNotEqual);
+            // Navigation reads: the correlated subquery reads NULL when no related
+            // row matches, so == null must test the subquery with IS [NOT] NULL;
+            // a bare = @null is UNKNOWN for every row (same hazard as JSON above).
+            if (leftNode is SqlNavigationNode navL && rightNode is SqlParameterNode rn && rn.Value is null)
+                return SqlNullCheckNode.ForNavigation(navL, isNotNull: isNotEqual);
+            if (rightNode is SqlNavigationNode navR && leftNode is SqlParameterNode ln && ln.Value is null)
+                return SqlNullCheckNode.ForNavigation(navR, isNotNull: isNotEqual);
             
             // Value converter handling for Equal/NotEqual
             if (leftNode is SqlColumnNode leftCol && leftCol.ConvertedInTree && rightNode is SqlParameterNode rightParam && rightParam.Value is not null

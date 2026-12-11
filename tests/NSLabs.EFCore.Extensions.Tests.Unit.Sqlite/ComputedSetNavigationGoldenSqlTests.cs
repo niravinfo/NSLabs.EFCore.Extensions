@@ -101,6 +101,45 @@ public class ComputedSetNavigationGoldenSqlTests
         Assert.Equal(0, SqliteHarness.Params(parameters)["@p0"]);
     }
 
+    // SQL three-valued logic: a bare (SELECT ...) = @null comparison is UNKNOWN
+    // for every row, so the CASE would always take ELSE; == null over a navigation
+    // read must become IS NULL over the subquery (mirrors the JSON read fix).
+    [Fact]
+    public void Null_equality_over_navigation_in_SET_rhs_is_IS_NULL_test()
+    {
+        var (sql, parameters) = SqliteHarness.GenerateSingle(b => b
+            .Update<Item>(op => op
+                .Where(x => x.Id == 1)
+                .Set(x => x.Key3, x => x.Order.ExplicitOrderItemId == null ? -1 : 7)));
+
+        Assert.Equal(
+            "UPDATE \"Items\" SET \"Key3\" = CASE WHEN (SELECT \"n0\".\"ExplicitOrderItemId\" FROM \"Orders\" AS \"n0\" WHERE \"n0\".\"OrderNo\" = \"Items\".\"OrderNo\") IS NULL THEN @p0 ELSE @p1 END " +
+            "WHERE \"Id\" = @p2;",
+            sql);
+        var p = SqliteHarness.Params(parameters);
+        Assert.Equal(-1, p["@p0"]);
+        Assert.Equal(7, p["@p1"]);
+        Assert.Equal(1, p["@p2"]);
+    }
+
+    [Fact]
+    public void Not_null_equality_over_navigation_in_SET_rhs_is_IS_NOT_NULL_test()
+    {
+        var (sql, parameters) = SqliteHarness.GenerateSingle(b => b
+            .Update<Item>(op => op
+                .Where(x => x.Id == 1)
+                .Set(x => x.Key3, x => null != x.Order.ExplicitOrderItemId ? 7 : -1)));
+
+        Assert.Equal(
+            "UPDATE \"Items\" SET \"Key3\" = CASE WHEN (SELECT \"n0\".\"ExplicitOrderItemId\" FROM \"Orders\" AS \"n0\" WHERE \"n0\".\"OrderNo\" = \"Items\".\"OrderNo\") IS NOT NULL THEN @p0 ELSE @p1 END " +
+            "WHERE \"Id\" = @p2;",
+            sql);
+        var p = SqliteHarness.Params(parameters);
+        Assert.Equal(7, p["@p0"]);
+        Assert.Equal(-1, p["@p1"]);
+        Assert.Equal(1, p["@p2"]);
+    }
+
     [Fact]
     public void Composite_fk_and_joins_all_pairs()
     {
