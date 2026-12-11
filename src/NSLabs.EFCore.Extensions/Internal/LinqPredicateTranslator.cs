@@ -194,13 +194,12 @@ internal static class LinqPredicateTranslator
             return new SqlColumnNode(resolution.ScalarProperty!);
         }
 
-        // Navigations keep the pre-resolver diagnostic that a direct navigation member
-        // already throws today; JSON reads are emitted so the provider's path function
-        // hosts them (JSON_VALUE on SQL Server).
+        // Navigations are modelled but unsupported in predicates (no join is generated);
+        // name the actual navigation kind instead of the not-part-of-the-model diagnostic.
+        // JSON reads are emitted so the provider's path function hosts them (JSON_VALUE on SQL Server).
         if (resolution.Kind is MemberResolutionKind.ReferenceNavigation or MemberResolutionKind.CollectionNavigation)
         {
-            throw new InvalidOperationException(
-                $"Property '{entityType.DisplayName()}.{chain[0].Name}' is not part of the EF model and cannot be used in bulk operations.");
+            throw CreateNavigationInPredicateException(entityType, chain, resolution);
         }
 
         if (resolution.Kind == MemberResolutionKind.JsonScalar)
@@ -473,10 +472,73 @@ internal static class LinqPredicateTranslator
     private static IProperty ResolveProperty(MemberExpression member, IEntityType entityType)
     {
         var resolution = EntityMemberResolver.Resolve(entityType, member.Member);
-        return resolution.Kind == MemberResolutionKind.ScalarColumn
-            ? resolution.ScalarProperty!
-            : throw new InvalidOperationException(
-                $"Property '{entityType.DisplayName()}.{member.Member.Name}' is not part of the EF model and cannot be used in bulk operations.");
+        if (resolution.Kind == MemberResolutionKind.ScalarColumn)
+        {
+            return resolution.ScalarProperty!;
+        }
+
+        if (resolution.Kind is MemberResolutionKind.ReferenceNavigation or MemberResolutionKind.CollectionNavigation)
+        {
+            throw NavigationNotSupportedInPredicate(
+                $"{entityType.DisplayName()}.{member.Member.Name}",
+                isCollection: resolution.Kind == MemberResolutionKind.CollectionNavigation);
+        }
+
+        throw new InvalidOperationException(
+            $"Property '{entityType.DisplayName()}.{member.Member.Name}' is not part of the EF model and cannot be used in bulk operations.");
+    }
+
+    private static NotSupportedException NavigationNotSupportedInPredicate(string navigation, bool isCollection)
+        => new(isCollection
+            ? $"'{navigation}' is a collection navigation and cannot be used in a Where predicate. Collection navigations are not supported in bulk operations."
+            : $"'{navigation}' is a reference navigation and cannot be used in a Where predicate. Navigation reads in Where are not supported (no join is generated); reference navigations are supported in computed SET right-hand values.");
+
+    // Throw-only walk: a collection hop anywhere in the chain (e.g. x.Order.Customers)
+    // gets the collection diagnostic; otherwise the first reference hop is named.
+    // Supported predicates never reach here, so this costs nothing on the hot path.
+    private static NotSupportedException CreateNavigationInPredicateException(
+        IEntityType entityType, IReadOnlyList<System.Reflection.MemberInfo> chain, MemberResolution resolution)
+    {
+        ITypeBase current = entityType;
+        INavigation? reference = null;
+        foreach (var member in chain)
+        {
+            MemberResolution hop;
+            try
+            {
+                hop = current is IEntityType currentEntity
+                    ? EntityMemberResolver.Resolve(currentEntity, member)
+                    : EntityMemberResolver.Resolve((IComplexType)current, member);
+            }
+            catch (InvalidOperationException)
+            {
+                break;
+            }
+
+            if (hop.Kind == MemberResolutionKind.CollectionNavigation)
+            {
+                return NavigationNotSupportedInPredicate($"{current.DisplayName()}.{member.Name}", isCollection: true);
+            }
+
+            if (hop.Kind == MemberResolutionKind.ReferenceNavigation)
+            {
+                reference ??= hop.Navigation;
+                current = hop.Navigation!.TargetEntityType;
+            }
+            else if (hop.Kind == MemberResolutionKind.ComplexMember)
+            {
+                current = hop.NextType!;
+            }
+            else
+            {
+                break;
+            }
+        }
+
+        var navigation = reference ?? resolution.Navigation!;
+        return NavigationNotSupportedInPredicate(
+            $"{navigation.DeclaringEntityType.DisplayName()}.{navigation.Name}",
+            isCollection: reference is null && resolution.Kind == MemberResolutionKind.CollectionNavigation);
     }
 
     private static object? Evaluate(Expression expression)

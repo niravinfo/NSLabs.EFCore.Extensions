@@ -212,6 +212,56 @@ public class ComputedSetNavigationGoldenSqlTests
         Assert.Contains("collection navigation", notSupported.Message);
     }
 
+
+    [Fact]
+    public void Reference_navigation_in_where_throws()
+    {
+        var ex = Record.Exception(() => NpgsqlHarness.GenerateSingle(b => b
+            .Update<Item>(op => op
+                .Where(x => x.Order.Amount > 5m)
+                .Set(x => x.Key3, 1))));
+
+        var notSupported = Assert.IsType<NotSupportedException>(ex);
+        Assert.Contains("reference navigation", notSupported.Message);
+        Assert.DoesNotContain("is not part of the EF model", notSupported.Message);
+    }
+
+    [Fact]
+    public void Direct_reference_navigation_in_where_throws()
+    {
+        var ex = Record.Exception(() => NpgsqlHarness.GenerateSingle(b => b
+            .Update<Item>(op => op
+                .Where(x => x.Order != null)
+                .Set(x => x.Key3, 1))));
+
+        var notSupported = Assert.IsType<NotSupportedException>(ex);
+        Assert.Contains("reference navigation", notSupported.Message);
+    }
+
+    [Fact]
+    public void Collection_navigation_in_where_throws()
+    {
+        var ex = Record.Exception(() => NpgsqlHarness.GenerateSingle(b => b
+            .Update<Order>(op => op
+                .Where(x => x.Customers.Count > 0)
+                .Set(x => x.Status, OrderStatus.Shipped))));
+
+        var notSupported = Assert.IsType<NotSupportedException>(ex);
+        Assert.Contains("collection navigation", notSupported.Message);
+    }
+
+    [Fact]
+    public void Collection_navigation_after_reference_hop_in_where_throws()
+    {
+        var ex = Record.Exception(() => NpgsqlHarness.GenerateSingle(b => b
+            .Update<Item>(op => op
+                .Where(x => x.Order.Customers.Count > 0)
+                .Set(x => x.Key3, 1))));
+
+        var notSupported = Assert.IsType<NotSupportedException>(ex);
+        Assert.Contains("collection navigation", notSupported.Message);
+    }
+
     [Fact]
     public void Nav_set_costs_zero_params_for_operation_budgeting()
     {
