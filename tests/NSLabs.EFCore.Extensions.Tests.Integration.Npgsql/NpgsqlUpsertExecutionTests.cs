@@ -125,6 +125,7 @@ public class NpgsqlUpsertExecutionTests : NpgsqlTestBase
         RequireDatabase();
         await using (var ctx = Fixture.CreateContext())
         {
+            await ctx.Items.ExecuteDeleteAsync();
             await ctx.Orders.ExecuteDeleteAsync();
             ctx.Orders.Add(new Order { OrderNo = "O-100", Amount = 10m, Status = OrderStatus.Pending });
             await ctx.SaveChangesAsync();
