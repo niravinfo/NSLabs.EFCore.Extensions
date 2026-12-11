@@ -5,7 +5,8 @@ namespace NSLabs.EFCore.Extensions.Benchmarks.Bind;
 
 /// <summary>
 /// Nested computed SET translation cost during batch bind (feat/computed-set-navigations):
-/// flattened complex members, FK reference-navigation subqueries, and JSON path reads
+/// flattened complex members, FK reference-navigation subqueries, JSON path reads,
+/// and whole-document JSON writes (the EF-parity writer serializes at bind time)
 /// all resolve through EntityMemberResolver at translate time. Mirrors the flat
 /// sentinels in SetExpressionBenchmarks so the A/B run isolates the resolution cost.
 /// Offline; no database.
@@ -31,6 +32,9 @@ public class NestedSetExpressionBenchmarks : BenchmarkBase
         _ = new BulkBatch(_context).Update<BenchNestedItem>(op => op
             .Where(x => x.Id == 0)
             .Set(x => x.Key1, x => x.Contact!.City ?? ""));
+        _ = new BulkBatch(_context).Update<BenchNestedItem>(op => op
+            .Where(x => x.Id == 0)
+            .Set(x => x.Contact, new BenchContact { City = "Austin", ZipCode = 78701 }));
     }
 
     [GlobalCleanup]
@@ -91,6 +95,22 @@ public class NestedSetExpressionBenchmarks : BenchmarkBase
             batch.Update<BenchNestedItem>(op => op
                 .Where(x => x.Id == i)
                 .Set(x => x.Key1, x => x.Contact!.City ?? ""));
+        }
+
+        return batch.Operations.Count;
+    }
+
+    // x.Contact as a whole: the EF-parity writer renders the JSON document at bind time.
+    [Benchmark]
+    public int BindWholeDocumentJsonWriteSet()
+    {
+        var contact = new BenchContact { City = "Austin", ZipCode = 78701 };
+        var batch = new BulkBatch(_context);
+        for (var i = 0; i < Operations; i++)
+        {
+            batch.Update<BenchNestedItem>(op => op
+                .Where(x => x.Id == i)
+                .Set(x => x.Contact, contact));
         }
 
         return batch.Operations.Count;

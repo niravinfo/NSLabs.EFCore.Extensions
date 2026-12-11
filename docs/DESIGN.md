@@ -508,6 +508,8 @@ zero parameters of their own, and need no temp-table permissions.
 
 Gate runs used `benchmarks.yml`: baseline `main` vs candidate branch, sequential on one ubuntu runner, `job=Short`, net11.0. Three runs over two fix rounds (commits `40103d0`, `de288c6`).
 
+**Scope:** this gate covers candidate code up to `de288c6` only. Later work, including the EF-parity whole-document JSON writer in 9.7 (`49bf9a2`), is not covered by this verdict: no benchmark in these runs exercised whole-document writes. A bind benchmark case for that writer now exists for future `benchmarks.yml` runs; no verdict has been recorded for it yet.
+
 **Same-code noise floor, measured from two independent baseline runs (same `main` code):** median |delta| 4.8%, p90 8.7%, max 12.3%. The Short job cannot resolve a naive "+5%" gate at microsecond scales; all gate decisions were made against this floor.
 
 **Allocations (the load-bearing constraint for never-restarting apps):** the consistent +703 B/op seen in run 1 was eliminated by the two fix rounds. Final run: candidate allocates at parity or less than `main` on most categories (several at -3% to -5%); the remaining per-op floor is structural (BoundAssignment growth, about +40 B on 3-Set shapes).
