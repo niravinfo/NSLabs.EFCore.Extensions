@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
@@ -254,6 +255,41 @@ public sealed class JsonDocumentParityTests
         // expand the self-reference further), and EF's own saved document for this shape
         // is exactly this string (spike-verified on EF 11 Sqlite SaveChanges).
         Assert.Equal("{\"Name\":\"a\",\"Child\":{\"Name\":\"b\"}}", document);
+    }
+
+    // A primitive-collection member (List<string> Tags) inside a ToJson() container is a
+    // JSON array, not a scalar: per-path patches emit the terminal value as a scalar
+    // parameter (JSON_MODIFY / json_set / to_jsonb), and ConvertToProvider turns the
+    // collection into a JSON string via CollectionToJsonStringConverter, which the
+    // patch functions would store as a JSON string instead of an array. Reject at
+    // bind time and direct users to a whole-document Set (which serializes the
+    // array correctly through EF's JsonValueReaderWriters).
+    [Fact]
+    public void per_path_set_on_primitive_collection_throws()
+    {
+        using var context = new ParityContext();
+        var entityType = context.Model.FindEntityType(typeof(ParityCustomer))!;
+
+        var ex = Assert.Throws<NotSupportedException>(() => ModelBinder.ResolveSetTarget(
+            (Expression<Func<ParityCustomer, object?>>)(x => x.Contact!.Tags), entityType));
+
+        Assert.Contains("primitive collection", ex.Message);
+        Assert.Contains("$.Tags", ex.Message);
+        Assert.Contains("whole JSON container", ex.Message);
+    }
+
+    [Fact]
+    public void per_path_set_on_scalar_member_still_resolves()
+    {
+        using var context = new ParityContext();
+        var entityType = context.Model.FindEntityType(typeof(ParityCustomer))!;
+
+        var target = ModelBinder.ResolveSetTarget(
+            (Expression<Func<ParityCustomer, object?>>)(x => x.Contact!.City), entityType);
+
+        Assert.Equal("City", target.Property!.Name);
+        Assert.Equal("Contact", target.ContainerColumnName);
+        Assert.Equal("$.City", target.JsonPatchPath);
     }
 
     [Fact]

@@ -160,6 +160,19 @@ internal static class ModelBinder
                 // Per-path JSON write: the terminal scalar drives identity, writability and
                 // value conversion; the container column carries the write target.
                 var scalar = resolution.ScalarProperty!;
+
+                // A primitive collection inside a JSON container is a JSON array, not a
+                // scalar: the patch emits the value through the scalar converter channel
+                // (the collection-to-JSON-text converter), which would store a JSON
+                // string instead of an array. Reject at bind time; a whole-document
+                // Set serializes the collection correctly.
+                if (scalar.IsPrimitiveCollection)
+                {
+                    throw new NotSupportedException(
+                        $"'{resolution.JsonPath}' inside JSON container '{resolution.ContainerColumnName}' is a primitive collection; " +
+                        "per-path patches only support scalar members. Set the whole JSON container instead, e.g. Set(x => x.Contact, contact).");
+                }
+
                 return new SetTarget
                 {
                     Property = scalar,
