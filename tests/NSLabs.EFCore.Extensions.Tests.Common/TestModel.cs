@@ -113,6 +113,28 @@ public class JsonEnumCustomer
     public JsonEnumContact? Contact { get; set; }
 }
 
+// Typed (non-string/int/enum) JSON scalars, for provider JSON-read comparison tests:
+// EF's SQLite JSON writer stores these in its own formats (see SQLite golden tests).
+public class TypedJsonContact
+{
+    public DateTime Created { get; set; }
+
+    public decimal Amount { get; set; }
+
+    public TimeOnly At { get; set; }
+
+    public TimeSpan Span { get; set; }
+}
+
+public class TypedJsonCustomer
+{
+    public int Id { get; set; }
+
+    public string Name { get; set; } = "";
+
+    public TypedJsonContact? Contact { get; set; }
+}
+
 public class CustomerComp
 {
     public string Code1 { get; set; } = "";
@@ -168,6 +190,7 @@ public class TestDbContext : DbContext
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
 
     public DbSet<JsonEnumCustomer> JsonEnumCustomers => Set<JsonEnumCustomer>();
+    public DbSet<TypedJsonCustomer> TypedJsonCustomers => Set<TypedJsonCustomer>();
 
     protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
     {
@@ -236,6 +259,13 @@ public class TestDbContext : DbContext
                 b.ToJson();
                 b.Property(x => x.Status).HasConversion<string>();
             });
+        });
+
+        modelBuilder.Entity<TypedJsonCustomer>(entity =>
+        {
+            entity.ToTable("TypedJsonCustomers");
+            entity.HasKey(x => x.Id);
+            entity.OwnsOne(x => x.Contact, b => b.ToJson());
         });
 
         modelBuilder.Entity<CustomerComp>(entity =>

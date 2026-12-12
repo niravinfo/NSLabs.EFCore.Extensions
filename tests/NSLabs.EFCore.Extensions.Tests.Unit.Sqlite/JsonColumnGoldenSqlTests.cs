@@ -250,4 +250,91 @@ public class JsonColumnGoldenSqlTests
         var p = SqliteHarness.Params(parameters);
         Assert.Equal("Delivered", p["@p0"]);
     }
+
+    // Typed JSON scalars whose EF SQLite JSON-writer format differs from the
+    // Microsoft.Data.Sqlite ADO binder format (TimeOnly always writes fixed
+    // .fffffff; TimeSpan writes unpadded hours). The comparison parameter must be
+    // formatted exactly as EF writes the JSON scalar, or equality can never match:
+    // stored "10:30:00.0000000" vs binder "10:30:00", stored "1:30:30" vs binder
+    // "01:30:30". DateTime/decimal need no formatting (both formats coincide).
+    [Fact]
+    public void Json_timeonly_equality_formats_parameter_like_ef_json_writer()
+    {
+        var (sql, parameters) = SqliteHarness.GenerateSingle(b => b
+            .Update<TypedJsonCustomer>(op => op
+                .Where(x => x.Contact!.At == new TimeOnly(10, 30, 0))
+                .Set(x => x.Name, "z")));
+
+        Assert.Equal(
+            "UPDATE \"TypedJsonCustomers\" SET \"Name\" = @p0 " +
+            "WHERE json_extract(\"Contact\", '$.At') = @p1;",
+            sql);
+        Assert.Equal("10:30:00.0000000", SqliteHarness.Params(parameters)["@p1"]);
+    }
+
+    [Fact]
+    public void Json_timespan_equality_formats_parameter_like_ef_json_writer()
+    {
+        var (sql, parameters) = SqliteHarness.GenerateSingle(b => b
+            .Update<TypedJsonCustomer>(op => op
+                .Where(x => x.Contact!.Span == TimeSpan.FromMinutes(90.5))
+                .Set(x => x.Name, "z")));
+
+        Assert.Equal(
+            "UPDATE \"TypedJsonCustomers\" SET \"Name\" = @p0 " +
+            "WHERE json_extract(\"Contact\", '$.Span') = @p1;",
+            sql);
+        Assert.Equal("1:30:30", SqliteHarness.Params(parameters)["@p1"]);
+    }
+
+    [Fact]
+    public void Json_timeonly_relational_reversed_in_SET_rhs_formats_parameter()
+    {
+        var at = new TimeOnly(11, 0, 0);
+        var (sql, parameters) = SqliteHarness.GenerateSingle(b => b
+            .Update<TypedJsonCustomer>(op => op
+                .Where(x => x.Id == 1)
+                .Set(x => x.Name, x => at > x.Contact!.At ? "yes" : "no")));
+
+        Assert.Equal(
+            "UPDATE \"TypedJsonCustomers\" SET \"Name\" = CASE WHEN @p0 > json_extract(\"Contact\", '$.At') THEN @p1 ELSE @p2 END " +
+            "WHERE \"Id\" = @p3;",
+            sql);
+        Assert.Equal("11:00:00.0000000", SqliteHarness.Params(parameters)["@p0"]);
+    }
+
+    // Pins for the types that already compare correctly on SQLite: EF's JSON
+    // writer stores DateTime/decimal provider strings in exactly the format the
+    // ADO binder produces, so the parameter stays the raw CLR value and no CAST
+    // or reformatting is applied (verified against EF 10/11 owned+complex docs).
+    [Fact]
+    public void Json_datetime_equality_keeps_clr_parameter()
+    {
+        var created = new DateTime(2026, 1, 15, 10, 30, 0, DateTimeKind.Utc).AddTicks(1200000);
+        var (sql, parameters) = SqliteHarness.GenerateSingle(b => b
+            .Update<TypedJsonCustomer>(op => op
+                .Where(x => x.Contact!.Created == created)
+                .Set(x => x.Name, "z")));
+
+        Assert.Equal(
+            "UPDATE \"TypedJsonCustomers\" SET \"Name\" = @p0 " +
+            "WHERE json_extract(\"Contact\", '$.Created') = @p1;",
+            sql);
+        Assert.Equal(created, SqliteHarness.Params(parameters)["@p1"]);
+    }
+
+    [Fact]
+    public void Json_decimal_equality_keeps_clr_parameter()
+    {
+        var (sql, parameters) = SqliteHarness.GenerateSingle(b => b
+            .Update<TypedJsonCustomer>(op => op
+                .Where(x => x.Contact!.Amount == 100.00m)
+                .Set(x => x.Name, "z")));
+
+        Assert.Equal(
+            "UPDATE \"TypedJsonCustomers\" SET \"Name\" = @p0 " +
+            "WHERE json_extract(\"Contact\", '$.Amount') = @p1;",
+            sql);
+        Assert.Equal(100.00m, SqliteHarness.Params(parameters)["@p1"]);
+    }
 }

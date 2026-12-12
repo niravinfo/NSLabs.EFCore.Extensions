@@ -1,4 +1,7 @@
+using System.Buffers;
 using System.Text;
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
 
 namespace NSLabs.EFCore.Extensions.Internal;
@@ -617,9 +620,9 @@ internal static class SqliteSqlGenerator
                     break;
 
                 case SqlBinaryNode comparison:
-                    Emit(sql, comparison.Left, entityType, alias);
+                    EmitComparisonOperand(sql, comparison.Left, comparison.Right, entityType, alias);
                     sql.Append(' ').Append(RenderComparison(comparison.Operator)).Append(' ');
-                    Emit(sql, comparison.Right, entityType, alias);
+                    EmitComparisonOperand(sql, comparison.Right, comparison.Left, entityType, alias);
                     break;
 
                 default:
@@ -699,6 +702,63 @@ internal static class SqliteSqlGenerator
             sql.Append(Quote(node.ContainerColumnName)).Append(", '");
             AppendJsonPathLiteral(sql, node.JsonPath);
             sql.Append("')");
+        }
+
+        // TimeOnly/TimeSpan JSON comparisons: EF's SQLite JSON writer formats these
+        // differently from the Microsoft.Data.Sqlite binder (TimeOnly "10:30:00.0000000"
+        // vs binder "10:30:00"; TimeSpan "1:30:30" vs binder "01:30:30"), so a raw CLR
+        // parameter can never equal the stored text. Format the parameter with EF's own
+        // JSON writer for the scalar (the same writer whole-document writes use) instead.
+        // DateTime/DateTimeOffset/decimal are deliberately untouched: EF's writer and the
+        // binder already produce identical provider strings for them (space-separated
+        // DateTime, decimal-as-text), so their parameters stay raw CLR values.
+        private void EmitComparisonOperand(StringBuilder sql, SqlNode operand, SqlNode other, IEntityType entityType, string? alias)
+        {
+            if (operand is SqlParameterNode parameter
+                && other is SqlJsonValueNode json
+                && TryFormatJsonComparisonParameter(json.ScalarProperty, parameter.Value, out var formatted))
+            {
+                EmitValue(sql, formatted);
+                return;
+            }
+
+            Emit(sql, operand, entityType, alias);
+        }
+
+        private static bool TryFormatJsonComparisonParameter(IProperty property, object? value, out string formatted)
+        {
+            formatted = "";
+            if (value is not (TimeOnly or TimeSpan))
+            {
+                return false;
+            }
+
+            var clrType = Nullable.GetUnderlyingType(property.ClrType) ?? property.ClrType;
+            if (clrType != value.GetType()
+                || property.GetValueConverter() is not null
+                || property.GetRelationalTypeMapping()?.Converter is not null)
+            {
+                return false;
+            }
+
+            var readerWriter = property.GetRelationalTypeMapping()?.JsonValueReaderWriter;
+            if (readerWriter is null)
+            {
+                return false;
+            }
+
+            var buffer = new ArrayBufferWriter<byte>();
+            using (var writer = new Utf8JsonWriter(buffer))
+            {
+                readerWriter.ToJson(writer, value);
+                writer.Flush();
+            }
+
+            var token = Encoding.UTF8.GetString(buffer.WrittenSpan);
+            formatted = token.Length >= 2 && token[0] == '"'
+                ? JsonSerializer.Deserialize<string>(token) ?? ""
+                : token;
+            return true;
         }
 
         // EF names are identifiers, so quotes cannot normally occur; the scan keeps the
