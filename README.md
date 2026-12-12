@@ -90,7 +90,7 @@ Computed expressions support arithmetic (`+ - * / %`), string concatenation (`+`
 
 ### Nested computed SET: navigations, flattened objects, JSON columns
 
-Computed `Set(...)` expressions and `Where(...)` reads honor the same nested model shapes EF Core queries do, on all three providers. Three tiers are supported. Note: nested-tier and JSON behaviors are executed against live servers in the integration suite for SQL Server and SQLite; for PostgreSQL the generated SQL (path reads, `to_jsonb` patching, STRICT-null semantics) is pinned by golden-SQL unit tests rather than executed live.
+Computed `Set(...)` expressions and `Where(...)` reads honor the same nested model shapes EF Core queries do, on all three providers. Three tiers are supported. Note: nested-tier and JSON behaviors are executed against live servers in the integration suite for SQL Server and SQLite; for PostgreSQL the generated SQL (path reads, `to_jsonb` patching, null-patch semantics) is pinned by golden-SQL unit tests rather than executed live.
 
 Mixed tiers compose in one batch like any other operations:
 
@@ -170,15 +170,15 @@ b.Upsert<Customer>(u => u.MatchOn(x => x.Id)
                           .Insert(new Customer { Id = 5, Code = "C5", Name = "New" }));
 ```
 
-**Null path-patch values differ per provider: a porting hazard:**
+**Null path-patch values differ per provider:**
 
 | Provider | Patch function | `Set(path, null)` result |
 |---|---|---|
 | SQL Server | `JSON_MODIFY` (lax) | **Removes the member** from the document (matches EF Core's own patch behavior) |
 | SQLite | `json_set` | Stores a **JSON null** at the path |
-| PostgreSQL | `jsonb_set` (STRICT) | **NULLs the entire document column** |
+| PostgreSQL | `jsonb_set` | Stores a **JSON null** at the path |
 
-Code written against SQL Server will silently wipe whole documents on PostgreSQL. Avoid null path-writes on PostgreSQL, or guard them (skip the patch when the value is null, `COALESCE`-style). An early-throw option for PostgreSQL null path-writes is a possible future hardening.
+Code written against SQL Server removes the member, while SQLite and PostgreSQL leave a JSON null in its place; the member reads back as `null` either way, but the key remains present in the stored document on those two providers.
 
 **Null semantics generally.** An unmatched optional navigation yields SQL `NULL` (the subquery returns no row); a JSON path over a missing key follows the provider function's semantics; constraint violations (e.g. writing NULL into a NOT NULL column) are surfaced by the database, never normalized client-side.
 

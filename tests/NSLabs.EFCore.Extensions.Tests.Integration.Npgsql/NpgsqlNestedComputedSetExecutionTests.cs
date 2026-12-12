@@ -271,4 +271,42 @@ public class NpgsqlNestedComputedSetExecutionTests : NpgsqlTestBase
         Assert.Equal(78701, customer.Contact.ZipCode);
         Assert.Equal("keep@b.c", customer.Contact.Email);
     }
+
+    [Fact]
+    public async Task Null_path_patch_stores_json_null_and_keeps_document()
+    {
+        RequireDatabase();
+        const string code = "NEST-JSON-4";
+        await using (var seed = Fixture.CreateContext())
+        {
+            await seed.Customers.ExecuteDeleteAsync();
+            seed.Customers.Add(new Customer
+            {
+                Code = code,
+                Contact = new ContactInfo { Email = "keep@b.c", City = "Portland", ZipCode = 11111 }
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        int customerId;
+        await using (var seedVerify = Fixture.CreateContext())
+        {
+            customerId = (await seedVerify.Customers.AsNoTracking().SingleAsync(x => x.Code == code)).Id;
+        }
+
+        await using var ctx = Fixture.CreateContext();
+        var result = await ctx.BulkExecuteAsync(b => b
+            .Update<Customer>(op => op.Where(x => x.Id == customerId)
+                .Set<string>(x => x.Contact.City, (string?)null)));
+        Assert.Equal(1, result.TotalRowsAffected);
+
+        await using var verify = Fixture.CreateContext();
+        var customer = await verify.Customers.AsNoTracking().SingleAsync(x => x.Id == customerId);
+        // The null patch stored a JSON null at City only; the rest of the document
+        // survived (a bare jsonb_set(..., to_jsonb(NULL)) would have NULLed it all).
+        Assert.NotNull(customer.Contact);
+        Assert.Null(customer.Contact.City);
+        Assert.Equal(11111, customer.Contact.ZipCode);
+        Assert.Equal("keep@b.c", customer.Contact.Email);
+    }
 }

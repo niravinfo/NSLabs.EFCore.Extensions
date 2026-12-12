@@ -8,14 +8,15 @@ namespace NSLabs.EFCore.Extensions.Tests.Unit.Npgsql;
 // text parameter is cast ::jsonb because the column is jsonb. Per-path SET folds all paths
 // of one container into a single nested jsonb_set chain at the first path-Set's position
 // (inner = first Set), matching the cross-provider contract (JSON_MODIFY / json_set nesting).
-// Patch values wrap in to_jsonb(...) because jsonb_set's third argument must be jsonb and
+// Patch values wrap in COALESCE(to_jsonb(...), 'null'::jsonb) because jsonb_set's third
+// argument must be jsonb and
 // the raw value arrives as a bare CLR scalar (to_jsonb('Austin') = "Austin", unlike
 // 'Austin'::jsonb which errors; 'Austin' is not valid JSON).
 //
-// DELIBERATE provider semantics (note for Task 11 docs): with a SQL NULL patch value,
-// jsonb_set is STRICT (NULL ON NULL INPUT); it returns NULL for the WHOLE document, not a
-// member removal (SQL Server's JSON_MODIFY) and not a stored JSON null (SQLite's json_set).
-// This is provider-faithful and pinned below; see the generator comment.
+// A SQL NULL patch value stores a JSON null at the path only: jsonb_set is STRICT and
+// to_jsonb(SQL NULL) is SQL NULL, which would otherwise NULL the WHOLE document. This
+// matches SQLite's json_set; SQL Server's JSON_MODIFY removes the member instead.
+// See the generator comment.
 public class JsonColumnWriteGoldenSqlTests
 {
     [Fact]
@@ -76,7 +77,7 @@ public class JsonColumnWriteGoldenSqlTests
                 .Set(x => x.Contact.City, "Austin")));
 
         Assert.Equal(
-            "UPDATE \"Customers\" SET \"Contact\" = jsonb_set(\"Contact\", '{City}', to_jsonb(@p0)) " +
+            "UPDATE \"Customers\" SET \"Contact\" = jsonb_set(\"Contact\", '{City}', COALESCE(to_jsonb(@p0), 'null'::jsonb)) " +
             "WHERE \"Id\" = @p1;",
             sql);
 
@@ -97,7 +98,7 @@ public class JsonColumnWriteGoldenSqlTests
         // Inner = FIRST Set ($.City); user call order; one column position; matching
         // the SQL Server JSON_MODIFY and SQLite json_set goldens' nesting semantics.
         Assert.Equal(
-            "UPDATE \"Customers\" SET \"Contact\" = jsonb_set(jsonb_set(\"Contact\", '{City}', to_jsonb(@p0)), '{ZipCode}', to_jsonb(@p1)) " +
+            "UPDATE \"Customers\" SET \"Contact\" = jsonb_set(jsonb_set(\"Contact\", '{City}', COALESCE(to_jsonb(@p0), 'null'::jsonb)), '{ZipCode}', COALESCE(to_jsonb(@p1), 'null'::jsonb)) " +
             "WHERE \"Id\" = @p2;",
             sql);
 
@@ -108,20 +109,19 @@ public class JsonColumnWriteGoldenSqlTests
     }
 
     [Fact]
-    public void Null_patch_value_pins_jsonb_set_strict_null_semantics()
+    public void Null_patch_value_stores_json_null_at_path()
     {
         var (sql, parameters) = NpgsqlHarness.GenerateSingle(b => b
             .Update<Customer>(op => op
                 .Where(x => x.Id == 1)
                 .Set<string>(x => x.Contact.City, (string?)null)));
 
-        // Pinning PostgreSQL's documented STRICT behavior: jsonb_set(NULL new_value) returns
-        // NULL for the entire document; to_jsonb(NULL) is NULL, and a STRICT function with
-        // a NULL argument never runs. This diverges from BOTH other providers: SQL Server's
-        // JSON_MODIFY REMOVES the member, SQLite's json_set stores a JSON null.
-        // Deliberate, provider-faithful divergence (note for Task 11 docs).
+        // jsonb_set is STRICT and to_jsonb(NULL) is SQL NULL, so a bare to_jsonb(@p0)
+        // would NULL the entire document. COALESCE turns a SQL NULL patch value (constant
+        // or computed at runtime) into a JSON null at the path only, matching SQLite's
+        // json_set. SQL Server's JSON_MODIFY still removes the member instead.
         Assert.Equal(
-            "UPDATE \"Customers\" SET \"Contact\" = jsonb_set(\"Contact\", '{City}', to_jsonb(@p0)) " +
+            "UPDATE \"Customers\" SET \"Contact\" = jsonb_set(\"Contact\", '{City}', COALESCE(to_jsonb(@p0), 'null'::jsonb)) " +
             "WHERE \"Id\" = @p1;",
             sql);
 
@@ -144,7 +144,7 @@ public class JsonColumnWriteGoldenSqlTests
         // path-Set's position and its params number sequentially with the rest.
         Assert.Equal(
             "UPDATE \"Customers\" SET \"Name\" = @p0, " +
-            "\"Contact\" = jsonb_set(\"Contact\", '{City}', to_jsonb(@p1)), " +
+            "\"Contact\" = jsonb_set(\"Contact\", '{City}', COALESCE(to_jsonb(@p1), 'null'::jsonb)), " +
             "\"Active\" = @p2 " +
             "WHERE \"Id\" = @p3;",
             sql);
@@ -165,7 +165,7 @@ public class JsonColumnWriteGoldenSqlTests
                 .Set(x => x.Contact.City, x => x.Name)));
 
         Assert.Equal(
-            "UPDATE \"Customers\" SET \"Contact\" = jsonb_set(\"Contact\", '{City}', to_jsonb(\"Name\")) " +
+            "UPDATE \"Customers\" SET \"Contact\" = jsonb_set(\"Contact\", '{City}', COALESCE(to_jsonb(\"Name\"), 'null'::jsonb)) " +
             "WHERE \"Id\" = @p0;",
             sql);
         Assert.Single(parameters);
@@ -224,7 +224,7 @@ public class JsonColumnWriteGoldenSqlTests
             // F1 fix: the insert payload also carries the flattened owned Profile columns; the JSON
             // container column stays excluded (structural gap by design).
             "INSERT INTO \"Customers\" (\"Id\", \"Active\", \"Code\", \"Name\", \"Profile_DisplayName\", \"Profile_VerifiedAt\") VALUES (@p0, @p1, @p2, @p3, @p4, @p5) " +
-            "ON CONFLICT (\"Id\") DO UPDATE SET \"Contact\" = jsonb_set(\"Customers\".\"Contact\", '{City}', to_jsonb(@p6));",
+            "ON CONFLICT (\"Id\") DO UPDATE SET \"Contact\" = jsonb_set(\"Customers\".\"Contact\", '{City}', COALESCE(to_jsonb(@p6), 'null'::jsonb));",
             sql);
 
         var p = NpgsqlHarness.Params(chunks[0].Parameters);
@@ -258,7 +258,7 @@ public class JsonColumnWriteGoldenSqlTests
 
         var first = NpgsqlHarness.Normalize(chunks[0].CommandText);
         Assert.Equal(
-            "UPDATE \"Customers\" SET \"Contact\" = jsonb_set(jsonb_set(\"Contact\", '{City}', to_jsonb(@p0)), '{ZipCode}', to_jsonb(@p1)) " +
+            "UPDATE \"Customers\" SET \"Contact\" = jsonb_set(jsonb_set(\"Contact\", '{City}', COALESCE(to_jsonb(@p0), 'null'::jsonb)), '{ZipCode}', COALESCE(to_jsonb(@p1), 'null'::jsonb)) " +
             "WHERE \"Id\" = @p2;",
             first);
         Assert.Equal(3, chunks[0].Parameters.Count);

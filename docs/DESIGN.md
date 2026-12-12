@@ -454,10 +454,13 @@ SET [Contact] =                   SET "Contact" =                           SET 
     '$.ZipCode', @p1)                  '$.ZipCode', @p1)                           '{ZipCode}', to_jsonb(@p1))
 ```
 
-- **PostgreSQL patch values** use `to_jsonb(@p)`, not `@p::jsonb`; a scalar string
-  `'Austin'::jsonb` errors (not valid JSON), while `to_jsonb` produces the correct JSON
-  scalar. EF's own provider has no per-path patch translation to mirror (it always writes
-  whole jsonb columns), so `to_jsonb` is the semantic requirement.
+- **PostgreSQL patch values** use `COALESCE(to_jsonb(@p), 'null'::jsonb)`, not
+  `@p::jsonb`; a scalar string `'Austin'::jsonb` errors (not valid JSON), while
+  `to_jsonb` produces the correct JSON scalar. The `COALESCE` matters because
+  `to_jsonb` is STRICT: `to_jsonb(SQL NULL)` is SQL NULL, and `jsonb_set` with a SQL
+  NULL new value would NULL the whole document (see the null bullet below). EF's own
+  provider has no per-path patch translation to mirror (it always writes whole jsonb
+  columns), so `to_jsonb` is the semantic requirement.
 - **Whole-document writes** are one pre-serialized JSON string parameter everywhere:
   `SET [Contact] = @pN` (SQL Server, SQLite) and `SET "Contact" = @pN::jsonb` (PostgreSQL,
   explicit cast because the column is jsonb). Null POCO means SQL NULL. Serialization is
@@ -465,12 +468,14 @@ SET [Contact] =                   SET "Contact" =                           SET 
   own per-property `JsonValueReaderWriter`s and `GetJsonPropertyName()` names in EF layout
   (scalars + primitive collections sorted by JSON name, then nested objects/arrays; null
   members explicit; shadow properties skipped) — the same document EF writes on insert.
-- **Null patch values diverge provider-faithfully** (documented in README as a porting
-  hazard): SQL Server `JSON_MODIFY` lax mode **removes the member** (EF parity,
-  dotnet/efcore#33392); SQLite `json_set` stores a **JSON null**; PostgreSQL `jsonb_set`
-  is STRICT (NULL ON NULL INPUT), so a NULL value **NULLs the entire document column**
-  (PG bug #13961). An early-throw option for PostgreSQL null path-writes is a possible
-  future hardening.
+- **Null patch values:** SQL Server `JSON_MODIFY` lax mode **removes the member** (EF
+  parity, dotnet/efcore#33392); SQLite `json_set` and PostgreSQL store a **JSON null**
+  at the path. PostgreSQL needs the `COALESCE` above to get there: `jsonb_set` is
+  STRICT (NULL ON NULL INPUT) and `to_jsonb(SQL NULL)` is SQL NULL, so a bare
+  `to_jsonb(@p)` NULL patch would NULL the entire document column (PG bug #13961;
+  same defect acknowledged in efcore.pg#3850). The COALESCE also covers patch values
+  that are only NULL at runtime (computed SET expressions), which a client-side
+  constant check could not catch.
 - **Typed (non-string) reads**: SQL Server wraps with `CAST(JSON_VALUE(...) AS {store
   type})` whenever the CLR type is not string (`JSON_VALUE` returns fixed nvarchar(4000));
   SQLite emits **no CAST** (`json_extract` returns the JSON value's natural type and
@@ -479,7 +484,7 @@ SET [Contact] =                   SET "Contact" =                           SET 
   corroborates). Paths convert `$`-form to PG's `{A,B}` array literal.
 - **Verification modality**: nested-tier and JSON SQL is executed against live servers by
   the integration suite on SQL Server and SQLite only; for PostgreSQL the shapes above
-  (path reads, `to_jsonb` patching, STRICT-null semantics) are pinned by golden-SQL unit
+  (path reads, `to_jsonb` patching, null-patch semantics) are pinned by golden-SQL unit
   tests, not live execution.
 
 ### 9.4 Upsert INSERT flattened-columns fix

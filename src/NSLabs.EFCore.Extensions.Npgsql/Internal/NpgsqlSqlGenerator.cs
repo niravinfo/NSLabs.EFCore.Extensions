@@ -248,18 +248,17 @@ internal static class NpgsqlSqlGenerator
 
     // Tier 3 JSON writes (Task 8): per-path assignments on one container fold into a single
     // nested jsonb_set chain at the FIRST path-Set's position, in user call order (inner =
-    // first Set): jsonb_set(jsonb_set("Contact", '{City}', to_jsonb(@p0)), '{ZipCode}', to_jsonb(@p1))
+    // first Set): jsonb_set(jsonb_set("Contact", '{City}', COALESCE(to_jsonb(@p0), 'null'::jsonb)), ...)
     // The nesting semantics match the SQL Server JSON_MODIFY and SQLite json_set tiers.
-    // Patch values wrap in to_jsonb(...): jsonb_set's third argument must be jsonb and the
-    // raw value is a bare CLR scalar; to_jsonb('Austin') is "Austin", while 'Austin'::jsonb
-    // errors ('Austin' is not valid JSON). Whole-container writes carry the bind-time
-    // serialized document string, cast ::jsonb because the column is jsonb.
-    //
-    // DELIBERATE provider semantics (Task 11 docs): jsonb_set is STRICT (NULL ON NULL
-    // INPUT), so a SQL NULL patch value produces NULL for the WHOLE document, not SQL
-    // Server's JSON_MODIFY member removal and not SQLite's json_set JSON-null storage.
-    // Provider-faithful, and pinned by JsonColumnWriteGoldenSqlTests. Emission consumes one
-    // parameter per path value; the planner already counts each path assignment as 1.
+    // Patch values wrap in COALESCE(to_jsonb(...), 'null'::jsonb): jsonb_set's third
+    // argument must be jsonb and the raw value is a bare CLR scalar; to_jsonb('Austin')
+    // is "Austin", while 'Austin'::jsonb errors ('Austin' is not valid JSON). jsonb_set
+    // is STRICT and to_jsonb(SQL NULL) is SQL NULL, so the COALESCE stores a JSON null
+    // at the path for a null patch value (constant or computed) instead of NULLing the
+    // whole document; that matches SQLite's json_set (SQL Server's JSON_MODIFY removes
+    // the member). Whole-container writes carry the bind-time serialized document
+    // string, cast ::jsonb because the column is jsonb. Emission consumes one parameter
+    // per path value; the planner already counts each path assignment as 1.
     private static void EmitAssignments(
         ParameterEmitter emitter,
         StringBuilder sql,
@@ -360,7 +359,7 @@ internal static class NpgsqlSqlGenerator
 
             sql.Append(", '");
             AppendJsonPathArray(sql, assignment.JsonPatchPath);
-            sql.Append("', to_jsonb(");
+            sql.Append("', COALESCE(to_jsonb(");
             if (assignment.ValueExpression is not null)
             {
                 emitter.Emit(sql, assignment.ValueExpression, entityType, alias);
@@ -370,8 +369,8 @@ internal static class NpgsqlSqlGenerator
                 emitter.EmitValue(sql, assignment.Value);
             }
 
-            // Close to_jsonb( and this nested jsonb_set( wrapper.
-            sql.Append("))");
+            // Close to_jsonb(, COALESCE( and this nested jsonb_set( wrapper.
+            sql.Append("), 'null'::jsonb))");
         }
     }
 
