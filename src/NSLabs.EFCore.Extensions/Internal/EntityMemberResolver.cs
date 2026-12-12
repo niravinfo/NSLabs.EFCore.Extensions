@@ -85,6 +85,20 @@ internal static class EntityMemberResolver
             // and no container IProperty exists on the owner (its absence is also verified),
             // so the resolution carries the resolved column name instead. The path is
             // container-relative: path functions take the container column separately.
+            // Review item 11: EF writes a byte[] JSON member as base64 text, but the
+            // providers' JSON reads cast that text to binary without base64-decoding
+            // (CAST(... AS varbinary(max)) / bytea, bare SQLite text), so a byte[]
+            // read or per-path patch could never match the stored value. Fail loud
+            // at this single choke point (predicate reads, computed-SET reads and
+            // per-path SET targets all resolve through here); whole-document writes
+            // do not (JsonDocumentWritePlan reads properties directly) and keep
+            // working. Runs only on a cache-miss hop resolution, never per row.
+            if (scalar.ClrType == typeof(byte[]))
+            {
+                throw new NotSupportedException(
+                    $"JSON member '{type.DisplayName()}.{member.Name}' is a byte[] value; EF stores byte[] JSON members as base64 text and provider JSON reads do not base64-decode that text to binary, so byte[] JSON reads and per-path patches are not supported. Whole-document writes (Set(x => x.Container, poco)) store the base64 document correctly and remain supported.");
+            }
+
             var jsonName = scalar.GetJsonPropertyName() ?? member.Name;
             ValidateJsonPathSegment(jsonName);
             return new MemberResolution(
@@ -317,6 +331,16 @@ internal static class EntityMemberResolver
     internal static string? GetContainerName(ITypeBase type)
         => type.GetContainerColumnName() is { Length: > 0 } container ? container : null;
 
+    // Schema + table identity (StoreObjectIdentifier carries both): comparing the
+    // table name alone misclassified an owned entity that lives in a same-named
+    // table in another schema as a flattened same-table member. Unresolvable
+    // identifiers keep the old false result (loud navigation diagnostic upstream).
     internal static bool SharesTableWith(IEntityType owned, IEntityType owner)
-        => owned.GetTableName() is { } ownedTable && ownedTable == owner.GetTableName();
+    {
+        var ownedTable = StoreObjectIdentifier.Create(owned, StoreObjectType.Table);
+        var ownerTable = StoreObjectIdentifier.Create(owner, StoreObjectType.Table);
+        return ownedTable is not null && ownerTable is not null
+            && ownedTable.Value.Schema == ownerTable.Value.Schema
+            && ownedTable.Value.Name == ownerTable.Value.Name;
+    }
 }

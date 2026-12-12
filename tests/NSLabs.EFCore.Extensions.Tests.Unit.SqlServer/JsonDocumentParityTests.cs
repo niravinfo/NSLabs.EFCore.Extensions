@@ -108,6 +108,20 @@ public sealed class RouteCollectionOwner
     public List<RouteStop>? Stops { get; set; }
 }
 
+public sealed class ByteJsonContact
+{
+    public byte[]? Data { get; set; }
+
+    public string? City { get; set; }
+}
+
+public sealed class ByteJsonCustomer
+{
+    public int Id { get; set; }
+
+    public ByteJsonContact? Contact { get; set; }
+}
+
 public sealed class JsonDocumentParityTests
 {
     private sealed class ParityContext : DbContext
@@ -141,6 +155,8 @@ public sealed class JsonDocumentParityTests
             }));
 
             modelBuilder.Entity<RouteCollectionOwner>(e => e.ComplexCollection(x => x.Stops, b => b.ToJson()));
+
+            modelBuilder.Entity<ByteJsonCustomer>(e => e.OwnsOne(x => x.Contact, b => b.ToJson()));
 
         }
     }
@@ -322,6 +338,61 @@ public sealed class JsonDocumentParityTests
         });
 
         Assert.Equal("[{\"Qty\":1},{\"Qty\":2}]", document);
+    }
+
+    // Review item 11: EF stores a byte[] JSON member as base64 text. Whole-document
+    // writes use EF's writer and keep working; that base64 shape is pinned here so
+    // the read-side guard below cannot be mistaken for a write-side break.
+    [Fact]
+    public void byte_array_member_writes_base64_in_whole_document()
+    {
+        var document = Serialize<ByteJsonCustomer>("Contact", new ByteJsonContact { Data = new byte[] { 1, 2, 3 }, City = "A" });
+
+        Assert.Contains("\"Data\":\"AQID\"", document);
+    }
+
+    // Review item 11: provider JSON reads CAST the base64 text to binary without
+    // decoding it (SQL Server varbinary, PostgreSQL bytea, SQLite bare text), so a
+    // byte[] comparison can never match. Reads must fail loud instead.
+    [Fact]
+    public void json_byte_array_predicate_read_throws()
+    {
+        using var context = new ParityContext();
+        var entityType = context.Model.FindEntityType(typeof(ByteJsonCustomer))!;
+        Expression<Func<ByteJsonCustomer, bool>> predicate = x => x.Contact!.Data == new byte[] { 1, 2, 3 };
+
+        var ex = Assert.Throws<NotSupportedException>(() => LinqPredicateTranslator.Translate(predicate, entityType, predicate.Parameters[0]));
+
+        Assert.Contains("byte[]", ex.Message);
+    }
+
+    [Fact]
+    public void per_path_set_on_byte_array_throws()
+    {
+        using var context = new ParityContext();
+        var entityType = context.Model.FindEntityType(typeof(ByteJsonCustomer))!;
+
+        var ex = Assert.Throws<NotSupportedException>(() => ModelBinder.ResolveSetTarget(
+            (Expression<Func<ByteJsonCustomer, object?>>)(x => x.Contact!.Data), entityType));
+
+        Assert.Contains("byte[]", ex.Message);
+    }
+
+    // Review item 10 (nested shape): a whole nested JSON sub-document used as a
+    // scalar is already named by ResolveChain's sub-document diagnostic (unlike the
+    // direct whole-container shape, which reached "not part of the EF model").
+    // Pin that diagnostic so the predicate fix cannot regress it.
+    [Fact]
+    public void nested_whole_json_container_null_check_names_the_sub_document()
+    {
+        using var context = new ParityContext();
+        var entityType = context.Model.FindEntityType(typeof(ParityCustomer))!;
+        Expression<Func<ParityCustomer, bool>> predicate = x => x.Contact!.Address == null;
+
+        var ex = Assert.Throws<InvalidOperationException>(() => LinqPredicateTranslator.Translate(predicate, entityType, predicate.Parameters[0]));
+
+        Assert.Contains("Contact.Address", ex.Message);
+        Assert.Contains("not supported", ex.Message);
     }
 
 

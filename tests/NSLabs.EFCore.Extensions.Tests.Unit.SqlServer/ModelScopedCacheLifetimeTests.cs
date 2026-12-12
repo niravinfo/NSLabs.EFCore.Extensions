@@ -10,8 +10,9 @@ namespace NSLabs.EFCore.Extensions.Tests.Unit.SqlServer;
 /// <summary>
 /// Guards the caching/lifetime policy: caches keyed by EF model metadata may not outlive
 /// the model. Builds N throwaway models (distinct options + a per-iteration model annotation,
-/// so EF's internal caches cannot collapse them), warms every ModelBinder cache through the
-/// real translation path, then requires every model and entity type to be garbage-collected
+/// so EF's internal caches cannot collapse them), warms every model-scoped cache (table,
+/// column, getter, converter, resolver hops, JSON document write plan) through the real
+/// translation path, then requires every model and entity type to be garbage-collected
 /// once all context/options references are dropped.
 /// </summary>
 public class ModelScopedCacheLifetimeTests
@@ -89,12 +90,22 @@ public class ModelScopedCacheLifetimeTests
             _ = ModelBinder.ReadMemberValue(status, instance);
             _ = ModelBinder.ReadMemberValue(entityType.FindProperty(nameof(Item.Id))!, instance);
 
-            // Run one real bulk translation against this throwaway model so every
-            // cache is also warmed through the production path.
+            // Run real bulk translations against this throwaway model so every
+            // model-scoped cache is also warmed through the production path: a
+            // navigation hop (Item.Order -> Order.Amount) and a whole-document
+            // JSON write (Customer.Contact, which builds the
+            // JsonDocumentWritePlan cache) alongside the scalar operation, so no
+            // cache is left to first-touch after the GC probe.
             var batch = new BulkBatch(context);
             batch.Update<Item>(op => op
                 .Where(x => x.Id == i)
                 .Set(x => x.Key1, "Warmed"));
+            batch.Update<Item>(op => op
+                .Where(x => x.Id == i)
+                .Set(x => x.Key3, x => (int)x.Order.Amount));
+            batch.Update<Customer>(op => op
+                .Where(x => x.Id == i)
+                .Set(x => x.Contact, new ContactInfo { Email = "warm@probe", City = "Warm", ZipCode = i }));
             _ = new SqlServerProvider().Generate(
                 batch.Operations,
                 Harness.BulkExecuteOptionsDefaults.MaxParametersPerCommand,

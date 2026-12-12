@@ -485,9 +485,9 @@ SET [Contact] =                   SET "Contact" =                           SET 
   text and PG has no implicit text/integer comparison operator; efcore.pg#3784
   corroborates). Paths convert `$`-form to PG's `{A,B}` array literal.
 - **Verification modality**: nested-tier and JSON SQL is executed against live servers by
-  the integration suite on SQL Server and SQLite only; for PostgreSQL the shapes above
-  (path reads, `to_jsonb` patching, null-patch semantics) are pinned by golden-SQL unit
-  tests, not live execution.
+  the integration suite on all three providers (PostgreSQL via Testcontainers);
+  golden-SQL unit tests additionally pin the generated shapes (path reads, `to_jsonb`
+  patching, null-patch semantics) on every provider.
 
 ### 9.4 Upsert INSERT flattened-columns fix
 

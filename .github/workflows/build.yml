@@ -56,6 +56,15 @@ jobs:
           --no-build --configuration Release
           --framework ${{ matrix.framework }}
 
+      - name: Sample smoke test (SQLite)
+        # Executes the samples end-to-end (including NestedShapesExamples, wired
+        # into every host) against a throwaway SQLite file database; net11.0 leg
+        # only, so the same smoke does not run twice per workflow run.
+        if: matrix.framework == 'net11.0'
+        run: >-
+          dotnet run --project samples/NSLabs.EFCore.Extensions.Samples.Sqlite
+          --no-restore --configuration Release --framework net11.0
+
   pack:
     name: Pack (verify packaging)
     # Default true: PR-triggered runs have no dispatch inputs, so pack runs there;

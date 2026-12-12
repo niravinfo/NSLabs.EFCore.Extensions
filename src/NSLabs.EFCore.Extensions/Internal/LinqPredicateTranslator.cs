@@ -217,7 +217,9 @@ internal static class LinqPredicateTranslator
             return new SqlJsonValueNode(resolution.ContainerColumnName!, resolution.JsonPath!, resolution.ScalarProperty!);
         }
 
-        throw new NotSupportedException($"JSON member access '{member}' is not supported in predicates yet.");
+        // Only a whole flattened container reaches here (a whole nested JSON
+        // sub-document is named by ResolveChain's own diagnostic above).
+        throw WholeContainerInPredicateException(ChainDisplay(entityType, chain), resolution);
     }
 
     private static SqlNode TranslateMethodCall(MethodCallExpression call, IEntityType entityType, ParameterExpression entityParameter)
@@ -231,9 +233,8 @@ internal static class LinqPredicateTranslator
         // string instance: Contains / StartsWith / EndsWith / Equals
         if (call.Method.DeclaringType == typeof(string))
         {
-            if (call.Object is MemberExpression { Expression: ParameterExpression } objMember && objMember.Expression == entityParameter)
+            if (TryResolvePredicateProperty(call.Object, entityType, entityParameter) is { } property)
             {
-                var property = ResolveProperty(objMember, entityType);
                 switch (call.Method.Name)
                 {
                     case "Contains" when call.Arguments.Count == 1:
@@ -264,22 +265,17 @@ internal static class LinqPredicateTranslator
             }
 
             // static string.IsNullOrEmpty / IsNullOrWhiteSpace
-            if (call.Method.IsStatic && call.Object is null)
+            if (call.Method.IsStatic && call.Object is null && call.Arguments.Count == 1
+                && TryResolvePredicateProperty(call.Arguments[0], entityType, entityParameter) is { } prop)
             {
                 switch (call.Method.Name)
                 {
-                    case "IsNullOrEmpty" when call.Arguments.Count == 1 && call.Arguments[0] is MemberExpression { Expression: ParameterExpression } m && m.Expression == entityParameter:
-                    {
-                        var prop = ResolveProperty(m, entityType);
+                    case "IsNullOrEmpty":
                         return new SqlBinaryNode(SqlBinaryOperator.Or, new SqlNullCheckNode(prop, isNotNull: false), new SqlBinaryNode(SqlBinaryOperator.Equal, new SqlColumnNode(prop), new SqlParameterNode(""))) ;
-                    }
-                    case "IsNullOrWhiteSpace" when call.Arguments.Count == 1 && call.Arguments[0] is MemberExpression { Expression: ParameterExpression } m2 && m2.Expression == entityParameter:
-                    {
-                        var prop = ResolveProperty(m2, entityType);
+                    case "IsNullOrWhiteSpace":
                         // (col IS NULL OR LTRIM(RTRIM(col)) = '')
                         var trimmed = new SqlMethodCallNode("TRIM", [new SqlColumnNode(prop)]);
                         return new SqlBinaryNode(SqlBinaryOperator.Or, new SqlNullCheckNode(prop, isNotNull: false), new SqlBinaryNode(SqlBinaryOperator.Equal, trimmed, new SqlParameterNode("")));
-                    }
                 }
             }
         }
@@ -294,9 +290,8 @@ internal static class LinqPredicateTranslator
                 // Arguments: [DbFunctions, matchExpression, pattern]
                 var matchArg = call.Arguments.Count == 3 ? call.Arguments[1] : call.Arguments[0];
                 var patternArg = call.Arguments.Count == 3 ? call.Arguments[2] : call.Arguments[1];
-                if (matchArg is MemberExpression { Expression: ParameterExpression } matchMember && matchMember.Expression == entityParameter)
+                if (TryResolvePredicateProperty(matchArg, entityType, entityParameter) is { } prop)
                 {
-                    var prop = ResolveProperty(matchMember, entityType);
                     var pattern = Evaluate(patternArg) as string ?? throw new NotSupportedException("EF.Functions.Like pattern must be a constant string.");
                     return new SqlLikeNode(prop, pattern, SqlLikeKind.Like);
                 }
@@ -319,9 +314,8 @@ internal static class LinqPredicateTranslator
             {
                 var collectionExpr = UnwrapImplicit(call.Object);
                 var itemExpr = call.Arguments[0];
-                if (!ReferencesEntity(collectionExpr, entityParameter) && ReferencesEntity(itemExpr, entityParameter) && UnwrapItemMember(itemExpr, entityParameter) is { } im)
+                if (!ReferencesEntity(collectionExpr, entityParameter) && ReferencesEntity(itemExpr, entityParameter) && TryResolvePredicateProperty(itemExpr, entityType, entityParameter) is { } prop)
                 {
-                    var prop = ResolveProperty(im, entityType);
                     var collection = Evaluate(collectionExpr) as System.Collections.IEnumerable;
                     if (collection is null) throw new NotSupportedException("Contains collection is null.");
                     var values = new List<object?>();
@@ -344,9 +338,8 @@ internal static class LinqPredicateTranslator
 
                 var sourceExpr = UnwrapImplicit(call.Arguments[0]);
                 var itemExpr = call.Arguments[1];
-                if (!ReferencesEntity(sourceExpr, entityParameter) && ReferencesEntity(itemExpr, entityParameter) && UnwrapItemMember(itemExpr, entityParameter) is { } im2)
+                if (!ReferencesEntity(sourceExpr, entityParameter) && ReferencesEntity(itemExpr, entityParameter) && TryResolvePredicateProperty(itemExpr, entityType, entityParameter) is { } prop)
                 {
-                    var prop = ResolveProperty(im2, entityType);
                     var collection = Evaluate(sourceExpr) as System.Collections.IEnumerable;
                     if (collection is null) throw new NotSupportedException("Contains source is null.");
                     var values = new List<object?>();
@@ -365,26 +358,67 @@ internal static class LinqPredicateTranslator
         throw new NotSupportedException($"Method '{call.Method.DeclaringType?.Name}.{call.Method.Name}' is not supported in predicates. Supported: string.Contains/StartsWith/EndsWith/Equals, string.IsNullOrEmpty/IsNullOrWhiteSpace, collection.Contains (IN), EF.Functions.Like.");
     }
 
-    // The Contains item side is a bare member access in the common case, but a nullable
-    // element type against a non-nullable column (List<int?> vs int PK) compiles to
-    // Convert(x.Member); a lifted no-op the translator must see through so the
-    // §4.1 null-drop rule for non-nullable columns is reachable. The reverse
-    // (List<int> vs int? member) does not compile, so no other shape can occur.
-    private static MemberExpression? UnwrapItemMember(Expression expression, ParameterExpression entityParameter)
+    // Resolves a predicate-helper operand (string receiver, IsNullOrEmpty
+    // argument, EF.Functions.Like match, or collection.Contains item) to its
+    // scalar property: a direct root member (fast path, unchanged semantics) or
+    // a flattened nested chain (x.Details.City), which binds the same column the
+    // equality path binds. Returns null for non-entity-rooted operands so the
+    // caller falls through to the existing unsupported-method diagnostic.
+    // JSON scalars and whole containers throw naming the actual shape instead:
+    // SqlLikeNode/SqlInNode host plain columns only, so a JSON receiver is a loud
+    // limitation rather than a silent miss.
+    private static IProperty? TryResolvePredicateProperty(Expression? expression, IEntityType entityType, ParameterExpression entityParameter)
     {
-        while (expression is UnaryExpression
-               {
-                   NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked
-               } convert)
+        // Unwrap implicit conversions (e.g. Convert(x.Member) for a nullable
+        // element type against a non-nullable column) so the §4.1 null-drop rule
+        // for non-nullable columns stays reachable on nested members too. The
+        // reverse (List<int> vs int? member) does not compile, so no other
+        // convertible shape can occur.
+        while (expression is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } convert)
         {
             expression = convert.Operand;
         }
 
-        return expression is MemberExpression { Expression: ParameterExpression } member
-               && ReferenceEquals(member.Expression, entityParameter)
-            ? member
-            : null;
+        if (expression is not MemberExpression member)
+        {
+            return null;
+        }
+
+        if (member.Expression == entityParameter)
+        {
+            return ResolveProperty(member, entityType);
+        }
+
+        if (!ReferencesEntity(member, entityParameter))
+        {
+            return null;
+        }
+
+        var chain = new List<System.Reflection.MemberInfo>(2);
+        if (!EntityMemberResolver.TryExtractMemberChain(member, entityParameter, chain))
+        {
+            return null;
+        }
+
+        var resolution = EntityMemberResolver.ResolveChain(entityType, chain);
+        return resolution.Kind switch
+        {
+            MemberResolutionKind.ScalarColumn => resolution.ScalarProperty,
+            MemberResolutionKind.ReferenceNavigation or MemberResolutionKind.CollectionNavigation
+                => throw CreateNavigationInPredicateException(entityType, chain, resolution),
+            MemberResolutionKind.JsonScalar
+                => throw new NotSupportedException($"JSON member '{member}' cannot be used with this predicate helper; string, collection-IN and EF.Functions.Like predicates on JSON members are not supported yet. Use an equality or relational comparison on the JSON member instead."),
+            MemberResolutionKind.ComplexMember
+                => throw WholeContainerInPredicateException(ChainDisplay(entityType, chain), resolution),
+            _ => null
+        };
     }
+
+    private static string ChainDisplay(IEntityType entityType, IReadOnlyList<System.Reflection.MemberInfo> chain)
+        => $"{entityType.DisplayName()}.{string.Join(".", chain.Select(m => m.Name))}";
+
+    private static NotSupportedException WholeContainerInPredicateException(string display, MemberResolution resolution)
+        => new($"'{display}' is a whole {(resolution.ContainerColumnName is not null ? "JSON" : "flattened owned/complex")} container; whole-container values, including whole-container null checks, are not supported in predicates. Compare or check a member inside the container instead.");
 
     // MemoryExtensions.Contains 3-arg form: only the default comparer preserves SQL
     // IN semantics. A null comparer means default semantics (supported); any other
@@ -492,6 +526,13 @@ internal static class LinqPredicateTranslator
             throw NavigationNotSupportedInPredicate(
                 $"{entityType.DisplayName()}.{member.Member.Name}",
                 isCollection: resolution.Kind == MemberResolutionKind.CollectionNavigation);
+        }
+
+        if (resolution.Kind == MemberResolutionKind.ComplexMember)
+        {
+            // Whole-container values (including null checks like x.Contact == null)
+            // are mapped members, not missing ones: name the actual shape.
+            throw WholeContainerInPredicateException($"{entityType.DisplayName()}.{member.Member.Name}", resolution);
         }
 
         throw new InvalidOperationException(
