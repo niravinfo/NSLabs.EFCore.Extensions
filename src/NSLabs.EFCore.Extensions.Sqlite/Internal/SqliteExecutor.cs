@@ -63,7 +63,7 @@ internal static class SqliteExecutor
         var transaction = database.CurrentTransaction?.GetDbTransaction();
         var shouldCloseConnection = false;
 
-        // Telemetry context — null when not observed (active ActivityListener required).
+        // Telemetry context; null when not observed (active ActivityListener required).
         // Null means defaults; StartChunkScope re-checks.
         var telemetryContext = TelemetryContext.Resolve(context, connection);
 
@@ -164,9 +164,17 @@ internal static class SqliteExecutor
             }
             catch (Microsoft.Data.Sqlite.SqliteException ex) when (ex.SqliteErrorCode == 19 || ex.Message.Contains("UNIQUE constraint failed", StringComparison.OrdinalIgnoreCase) || ex.Message.Contains("ON CONFLICT", StringComparison.OrdinalIgnoreCase))
             {
-                // Surface with hint about UNIQUE constraint requirement
+                // Surface with the upsert conflict-target hint only when that is what the
+                // statement actually is; plain UPDATE/INSERT constraint violations (NOT NULL,
+                // FOREIGN KEY, UNIQUE) keep their own accurate diagnosis instead of being
+                // misattributed to a mismatched ON CONFLICT clause.
+                var isConflictTargetError = chunk.CommandText.Contains("ON CONFLICT", StringComparison.Ordinal)
+                    && ex.Message.Contains("ON CONFLICT", StringComparison.OrdinalIgnoreCase);
                 throw new InvalidOperationException(
-                    $"SQLite ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint. Ensure a UNIQUE index exists on the conflict target columns. SQLite error: {ex.Message}", ex);
+                    (isConflictTargetError
+                        ? "SQLite upsert failed: the ON CONFLICT clause does not match any PRIMARY KEY or UNIQUE constraint. Ensure a UNIQUE index exists on the conflict target columns. "
+                        : "SQLite constraint violation while executing a bulk chunk. ")
+                    + $"SQLite error: {ex.Message}", ex);
             }
 
             scope?.SetRows(rows);

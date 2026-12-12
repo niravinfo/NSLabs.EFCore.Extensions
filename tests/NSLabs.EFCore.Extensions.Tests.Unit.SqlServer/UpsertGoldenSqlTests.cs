@@ -12,13 +12,15 @@ public class UpsertGoldenSqlTests
                 .MatchOn(x => x.Code)
                 .Insert(new Customer { Code = "A", Name = "X", Active = true })));
 
+        // F1 fix: the INSERT payload (MERGE source) now carries the flattened owned
+        // Profile columns too; the JSON container Contact stays excluded by design.
         Assert.Equal(
             "DECLARE @rc0 int; " +
             "MERGE INTO [Customers] WITH (HOLDLOCK) AS [t] " +
-            "USING (VALUES (@p0, @p1, @p2)) AS [s] ([Code], [Active], [Name]) " +
+            "USING (VALUES (@p0, @p1, @p2, @p3, @p4)) AS [s] ([Code], [Active], [Name], [Profile_DisplayName], [Profile_VerifiedAt]) " +
             "ON [t].[Code] = [s].[Code] " +
-            "WHEN MATCHED THEN UPDATE SET [Active] = [s].[Active], [Name] = [s].[Name] " +
-            "WHEN NOT MATCHED THEN INSERT ([Code], [Active], [Name]) VALUES ([s].[Code], [s].[Active], [s].[Name]); " +
+            "WHEN MATCHED THEN UPDATE SET [Active] = [s].[Active], [Name] = [s].[Name], [Profile_DisplayName] = [s].[Profile_DisplayName], [Profile_VerifiedAt] = [s].[Profile_VerifiedAt] " +
+            "WHEN NOT MATCHED THEN INSERT ([Code], [Active], [Name], [Profile_DisplayName], [Profile_VerifiedAt]) VALUES ([s].[Code], [s].[Active], [s].[Name], [s].[Profile_DisplayName], [s].[Profile_VerifiedAt]); " +
             "SET @rc0 = @@ROWCOUNT; " +
             "SELECT @rc0 AS Op0;",
             sql);
@@ -27,6 +29,8 @@ public class UpsertGoldenSqlTests
         Assert.Equal("A", p["@p0"]);
         Assert.Equal(true, p["@p1"]);
         Assert.Equal("X", p["@p2"]);
+        Assert.Equal("", p["@p3"]);
+        Assert.Equal(new DateTime(1, 1, 1, 0, 0, 0, 0, DateTimeKind.Unspecified), p["@p4"]);
     }
 
     [Fact]
@@ -42,14 +46,14 @@ public class UpsertGoldenSqlTests
                 })));
 
         Assert.Contains(
-            "USING (VALUES (@p0, @p1, @p2), (@p3, @p4, @p5)) AS [s] ([Code], [Active], [Name])",
+            "USING (VALUES (@p0, @p1, @p2, @p3, @p4), (@p5, @p6, @p7, @p8, @p9)) AS [s] ([Code], [Active], [Name], [Profile_DisplayName], [Profile_VerifiedAt])",
             sql);
         Assert.Matches(@"WHEN NOT MATCHED THEN INSERT \([^\)]+\) VALUES \(.*\);", sql);
 
         var p = Harness.Params(parameters);
         Assert.Equal("A", p["@p0"]);
-        Assert.Equal("B", p["@p3"]);
-        Assert.Equal("Y", p["@p5"]);
+        Assert.Equal("B", p["@p5"]);
+        Assert.Equal("Y", p["@p7"]);
     }
 
     [Fact]
@@ -59,14 +63,15 @@ public class UpsertGoldenSqlTests
             .Upsert<Order>(u => u
                 .Insert(new Order { OrderNo = "O-1", Amount = 12.5m, Status = OrderStatus.Shipped })));
 
-        Assert.Contains("AS [s] ([OrderNo], [Amount], [Status])", sql);
+        Assert.Contains("AS [s] ([OrderNo], [Amount], [ExplicitOrderItemId], [Status])", sql);
         Assert.Contains("ON [t].[OrderNo] = [s].[OrderNo]", sql);
         Assert.DoesNotContain("[Id]", sql);
 
         var p = Harness.Params(parameters);
         Assert.Equal("O-1", p["@p0"]);
         Assert.Equal(12.5m, p["@p1"]);
-        Assert.Equal(1, p["@p2"]);
+        Assert.Null(p["@p2"]);
+        Assert.Equal(1, p["@p3"]);
     }
 
     [Fact]
@@ -90,16 +95,20 @@ public class UpsertGoldenSqlTests
                 .Update(x => x.Key3, 9)
                 .Insert(new Item { Id = 42, Key1 = "k" })));
 
+        // F1 fix: the Item INSERT payload (MERGE source) now also carries the flattened
+        // complex Details columns.
         Assert.Contains(
-            "USING (VALUES (@p0, @p1, @p2, @p3, @p4, @p5, @p6)) AS [s] ([Id], [Active], [Key1], [Key2], [Key3], [ParentId], [Status])",
+            "USING (VALUES (@p0, @p1, @p2, @p3, @p4, @p5, @p6, @p7, @p8, @p9, @p10)) AS [s] ([Id], [Active], [Key1], [Key2], [Key3], [OrderNo], [ParentId], [Status], [Details_City], [Details_Street], [Details_Zone])",
             sql);
-        Assert.Contains("WHEN MATCHED THEN UPDATE SET [Key3] = @p7 WHEN NOT MATCHED", sql);
+        Assert.Contains("WHEN MATCHED THEN UPDATE SET [Key3] = @p11 WHEN NOT MATCHED", sql);
 
         var p = Harness.Params(parameters);
         Assert.Equal(42, p["@p0"]);
         Assert.Equal("k", p["@p2"]);
         Assert.Null(p["@p5"]);
-        Assert.Equal(9, p["@p7"]);
+        Assert.Equal("", p["@p9"]); // Details.City
+        Assert.Equal(0, p["@p10"]); // Details.Zone
+        Assert.Equal(9, p["@p11"]);
     }
 
     [Fact]
@@ -142,7 +151,7 @@ public class UpsertGoldenSqlTests
         });
 
         Assert.Contains("UPDATE [Items] SET [Key1] = @p0 WHERE [Id] = @p1; SET @rc0 = @@ROWCOUNT;", sql);
-        Assert.Contains("USING (VALUES (@p2, @p3, @p4))", sql);
+        Assert.Contains("USING (VALUES (@p2, @p3, @p4, @p5, @p6))", sql);
         Assert.EndsWith("SELECT @rc0 AS Op0, @rc1 AS Op1;", sql);
 
         var p = Harness.Params(parameters);

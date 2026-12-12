@@ -18,7 +18,8 @@ public class SqliteLargeListExecutionTests : SqliteTestBase
         await using (var context = Fixture.CreateContext())
         {
             await context.Items.Where(x => x.Id >= baseId && x.Id < baseId + 6000).ExecuteDeleteAsync();
-            context.Items.AddRange(ids.Select(id => new Item { Id = id, Key1 = "before", Key2 = 0 }));
+            // Key2 keeps tracked seeds alternate-key unique (Task 1's {Key1, Key2} alternate key).
+            context.Items.AddRange(ids.Select(id => new Item { Id = id, Key1 = "before", Key2 = id }));
             await context.SaveChangesAsync();
         }
 
@@ -51,6 +52,7 @@ public class SqliteLargeListExecutionTests : SqliteTestBase
             {
                 Id = i,
                 Key1 = "n",
+                Key2 = i, // alternate-key-unique (Task 1's {Key1, Key2} alternate key)
                 ParentId = i is 60001 or 60002 ? 60001 : i == 60003 ? 99999 : null
             }));
             await context.SaveChangesAsync();

@@ -88,7 +88,7 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
 
         // Explicit object = full replacement (back-compat). Validated on entry, then used
         // directly with no defensive copy (see contract on ExecuteAsync): the common
-        // high-throughput pattern — one shared read-only instance — stays allocation-free.
+        // high-throughput pattern of one shared read-only instance stays allocation-free.
         if (explicitOptions is not null)
         {
             explicitOptions.Validate();
@@ -96,7 +96,7 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
         }
 
         // Default path: per-DbContext snapshot by direct read-only reference (no clone,
-        // no validation — validated once in the extension constructor and immutable since),
+        // no validation: validated once in the extension constructor and immutable since),
         // else factory defaults (valid by construction). Resolved here, at execution
         // time, never at batch-construction time.
         return context.GetService<IDbContextOptions>()
@@ -109,7 +109,7 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
     {
         // Process-wide policy set via services.AddNSLabsBulkInstrumentation(...)
         // or BulkInstrumentation.Configure(...); else factory defaults (valid by
-        // construction). Deliberately independent of DbContext configuration and
+        // construction). Independent of DbContext configuration and
         // of any explicit per-call BulkExecuteOptions.
         return BulkInstrumentation.SnapshotRef;
     }
@@ -134,7 +134,7 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
 
         var chunks = provider.Generate(_operations, options.MaxParametersPerCommand, _context);
 
-        // Observability prelude — zero-cost when nobody listens.
+        // Observability prelude: zero-cost when nobody listens.
         // Logger is resolved once from the context's ILoggerFactory (ambient, zero-config:
         // LogTo / AddDbContext factory apply automatically; no-op when unconfigured).
         // Instrumentation policy is resolved only when tracing (active ActivityListener).
@@ -167,7 +167,7 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
         }
 
         // Hoisted IsEnabled checks: each is one virtual call, evaluated once per batch.
-        // All argument building below is inside these guards — no counting, no
+        // All argument building below is inside these guards: no counting, no
         // database-name lookup, no Stopwatch when disabled.
         var isDebugEnabled = logger?.IsEnabled(LogLevel.Debug) == true;
         var isInformationEnabled = logger?.IsEnabled(LogLevel.Information) == true;
@@ -196,7 +196,7 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
 
         if (isDebugEnabled)
         {
-            // EF Core pattern: manual loop vs LINQ Count+Where — no allocations.
+            // EF Core pattern: manual loop vs LINQ Count+Where; no allocations.
             for (var i = 0; i < _operations.Count; i++)
             {
                 switch (_operations[i].Kind)
@@ -347,7 +347,7 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
                 return false;
             }
 
-            // Manual loop vs SequenceEqual — avoids enumerator allocation, EF Core hot-path pattern
+            // Manual loop vs SequenceEqual; avoids enumerator allocation, EF Core hot-path pattern
             for (var i = 0; i < _values.Count; i++)
             {
                 if (!EqualityComparer<object?>.Default.Equals(_values[i], other._values[i]))
@@ -372,28 +372,72 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
 
         operation.PredicateParts.Add(LinqPredicateTranslator.Translate(builder.Predicate, entityType, builder.Predicate.Parameters[0]));
 
-        var assignedUpdateColumns = new HashSet<IProperty>();
+        var tracker = new ModelBinder.SetTargetTracker(BulkOperationKind.Update, operation.GlobalIndex, entityType);
         foreach (var (selector, value, valueExpression) in builder.Sets)
         {
-            var property = ModelBinder.ResolveSelector(selector, entityType);
-            if (!assignedUpdateColumns.Add(property))
+            var target = ModelBinder.ResolveSetTarget(selector, entityType);
+            tracker.Add(target, verb: "Set");
+
+            if (target.Property is null)
             {
-                throw new InvalidOperationException(
-                    $"Update operation #{operation.GlobalIndex} on '{entityType.DisplayName()}' assigns '{property.Name}' more than once; " +
-                    "combine the calls into a single Set(...) per column.");
+                // Whole JSON container document: serialized at bind time; the container has
+                // no IProperty, so the target travels as the container column name.
+                if (valueExpression is not null)
+                {
+                    throw new NotSupportedException(
+                        $"Computed SET expressions are not supported for the whole JSON container '{target.ContainerColumnName}'; pass a container instance (or null) instead.");
+                }
+
+                operation.Assignments.Add(new BoundAssignment
+                {
+                    ContainerColumnName = target.ContainerColumnName,
+                    Value = ModelBinder.SerializeJsonDocument(target.ContainerType, value, target.ContainerIsCollection)
+                });
+                continue;
+            }
+
+            if (target.ContainerColumnName is not null)
+            {
+                // Per-path JSON_MODIFY patch: the terminal scalar drives writability +
+                // value conversion, exactly like a plain column target.
+                ModelBinder.EnsureWritable(target.Property);
+                if (valueExpression is not null)
+                {
+                    var sqlNode = SetExpressionTranslator.Translate(valueExpression, entityType, valueExpression.Parameters[0]);
+                    ValidateComputedAssignmentType(target.Property, valueExpression);
+                    NormalizeComputedParameters(sqlNode);
+                    operation.Assignments.Add(new BoundAssignment
+                    {
+                        Property = target.Property,
+                        ContainerColumnName = target.ContainerColumnName,
+                        JsonPatchPath = target.JsonPatchPath,
+                        ValueExpression = sqlNode
+                    });
+                }
+                else
+                {
+                    operation.Assignments.Add(new BoundAssignment
+                    {
+                        Property = target.Property,
+                        ContainerColumnName = target.ContainerColumnName,
+                        JsonPatchPath = target.JsonPatchPath,
+                        Value = ModelBinder.ConvertToProvider(target.Property, value)
+                    });
+                }
+                continue;
             }
 
             if (valueExpression is not null)
             {
-                ModelBinder.EnsureWritable(property);
+                ModelBinder.EnsureWritable(target.Property);
                 var sqlNode = SetExpressionTranslator.Translate(valueExpression, entityType, valueExpression.Parameters[0]);
-                ValidateComputedAssignmentType(property, valueExpression);
+                ValidateComputedAssignmentType(target.Property, valueExpression);
                 NormalizeComputedParameters(sqlNode);
-                operation.Assignments.Add(new BoundAssignment { Property = property, ValueExpression = sqlNode });
+                operation.Assignments.Add(new BoundAssignment { Property = target.Property, ValueExpression = sqlNode });
             }
             else
             {
-                operation.Assignments.Add(ModelBinder.CreateAssignment(property, value));
+                operation.Assignments.Add(ModelBinder.CreateAssignment(target.Property, value));
             }
         }
 
@@ -419,6 +463,17 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
         operation.PredicateParts.Add(LinqPredicateTranslator.Translate(builder.Predicate, entityType, builder.Predicate.Parameters[0]));
         ModelBinder.AddDiscriminatorPart(operation);
         return operation;
+    }
+
+    // F1: flattened (complex/owned) insert value. A null container instance binds NULL -
+    // there is no client-side fallback; a NOT NULL column then fails in the database.
+    private static object? ReadFlattened(
+        Func<object, object?> containerGetter,
+        ModelBinder.MemberAccessor accessor,
+        object instance)
+    {
+        var container = containerGetter(instance);
+        return container is null ? null : accessor.Convert(accessor.Read(container));
     }
 
     private BoundOperation BindUpsert<TEntity>(UpsertOperationBuilder<TEntity> builder) where TEntity : class
@@ -461,45 +516,103 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
             insertColumns.Add(property);
         }
 
+        // F1 fix: models with flattened members (complex properties like Item.Details,
+        // table-splitting owned navigations like Customer.Profile) carry their value
+        // columns in the INSERT payload too; otherwise NOT NULL flattened columns abort
+        // even matching upserts (SQLite evaluates INSERT constraints before the conflict
+        // action). JSON-mapped containers stay excluded by design (see GetFlattenedInsertColumns).
+        var flattenedInsertColumns = ModelBinder.GetFlattenedInsertColumns(entityType);
+        for (var i = 0; i < flattenedInsertColumns.Count; i++)
+        {
+            var column = flattenedInsertColumns[i];
+            if (insertColumnsSet.Add(column.Property))
+            {
+                insertColumns.Add(column.Property);
+            }
+        }
+
         if (discriminator is not null && insertColumnsSet.Add(discriminator))
         {
             insertColumns.Add(discriminator);
         }
 
-        var assignedUpsertColumns = new HashSet<IProperty>();
+        var tracker = new ModelBinder.SetTargetTracker(BulkOperationKind.Upsert, operation.GlobalIndex, entityType);
         var conflictSetForCheck = new HashSet<IProperty>(conflictProperties);
         foreach (var (selector, value, valueExpression) in builder.Sets)
         {
-            var property = ModelBinder.ResolveSelector(selector, entityType);
-            if (conflictSetForCheck.Contains(property))
+            var target = ModelBinder.ResolveSetTarget(selector, entityType);
+
+            // Conflict columns are always scalar columns; JSON targets can never be one.
+            if (target.Property is not null && conflictSetForCheck.Contains(target.Property))
             {
                 throw new InvalidOperationException(
-                    $"Upsert operation #{operation.GlobalIndex} on '{entityType.DisplayName()}': Update(...) cannot target conflict column '{property.Name}'.");
+                    $"Upsert operation #{operation.GlobalIndex} on '{entityType.DisplayName()}': Update(...) cannot target conflict column '{target.Property.Name}'.");
             }
 
-            if (!assignedUpsertColumns.Add(property))
+            tracker.Add(target, verb: "Update");
+
+            if (target.Property is null)
             {
-                throw new InvalidOperationException(
-                    $"Upsert operation #{operation.GlobalIndex} on '{entityType.DisplayName()}' assigns '{property.Name}' more than once; " +
-                    "combine the calls into a single Update(...) per column.");
+                // Whole JSON container document (matched update): serialized at bind time.
+                if (valueExpression is not null)
+                {
+                    throw new NotSupportedException(
+                        $"Computed update expressions are not supported for the whole JSON container '{target.ContainerColumnName}'; pass a container instance (or null) instead.");
+                }
+
+                operation.Assignments.Add(new BoundAssignment
+                {
+                    ContainerColumnName = target.ContainerColumnName,
+                    Value = ModelBinder.SerializeJsonDocument(target.ContainerType, value, target.ContainerIsCollection)
+                });
+                continue;
+            }
+
+            if (target.ContainerColumnName is not null)
+            {
+                ModelBinder.EnsureWritable(target.Property);
+                if (valueExpression is not null)
+                {
+                    var sqlNode = SetExpressionTranslator.Translate(valueExpression, entityType, valueExpression.Parameters[0]);
+                    ValidateComputedAssignmentType(target.Property, valueExpression);
+                    NormalizeComputedParameters(sqlNode);
+                    operation.Assignments.Add(new BoundAssignment
+                    {
+                        Property = target.Property,
+                        ContainerColumnName = target.ContainerColumnName,
+                        JsonPatchPath = target.JsonPatchPath,
+                        ValueExpression = sqlNode
+                    });
+                }
+                else
+                {
+                    operation.Assignments.Add(new BoundAssignment
+                    {
+                        Property = target.Property,
+                        ContainerColumnName = target.ContainerColumnName,
+                        JsonPatchPath = target.JsonPatchPath,
+                        Value = ModelBinder.ConvertToProvider(target.Property, value)
+                    });
+                }
+                continue;
             }
 
             if (valueExpression is not null)
             {
-                ModelBinder.EnsureWritable(property);
+                ModelBinder.EnsureWritable(target.Property);
                 var sqlNode = SetExpressionTranslator.Translate(valueExpression, entityType, valueExpression.Parameters[0]);
-                ValidateComputedAssignmentType(property, valueExpression);
+                ValidateComputedAssignmentType(target.Property, valueExpression);
                 NormalizeComputedParameters(sqlNode);
-                operation.Assignments.Add(new BoundAssignment { Property = property, ValueExpression = sqlNode });
+                operation.Assignments.Add(new BoundAssignment { Property = target.Property, ValueExpression = sqlNode });
             }
             else
             {
-                operation.Assignments.Add(ModelBinder.CreateAssignment(property, value));
+                operation.Assignments.Add(ModelBinder.CreateAssignment(target.Property, value));
             }
         }
 
         // Explicit Update(...) values form the matched-update payload; otherwise the full row
-        // (minus conflict and generated columns) is written back — EF Core pattern: manual loop + HashSet for Contains
+        // (minus conflict and generated columns) is written back (EF Core pattern: manual loop + HashSet for Contains)
         List<IProperty> updateColumns;
         if (builder.Sets.Count > 0)
         {
@@ -539,23 +652,63 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
             spec.Guard = LinqPredicateTranslator.Translate(builder.Guard, entityType, builder.Guard.Parameters[0]);
         }
 
+        // Resolution hoisted out of the row loop: accessors are resolved once per batch
+        // (model-scoped, immutable) so the per-row path never touches metadata lookups.
+        // The discriminator column (when present) is a shadow property: its value is the
+        // fixed discriminator value, so it needs no getter.
+        // Note: because accessors are now created eagerly per batch, an invalid insert
+        // column (e.g. a shadow property other than the discriminator) fails at bind time
+        // even for zero-row batches instead of on the first row. This is an intentional and
+        // design-aligned error-timing change (resolution once per operation).
+        // One per-column value reader per batch: root columns read straight from the row;
+        // flattened columns resolve their container instance first (a null container,
+        // e.g. an unset optional owned navigation, binds NULL, and any resulting NOT NULL
+        // violation surfaces from the database by design); the discriminator column (a
+        // shadow property, null accessor) writes the fixed already-converted value.
+        var flattenedByProperty = new Dictionary<IProperty, ModelBinder.FlattenedInsertColumn>(ReferenceEqualityComparer.Instance);
+        for (var i = 0; i < flattenedInsertColumns.Count; i++)
+        {
+            flattenedByProperty[flattenedInsertColumns[i].Property] = flattenedInsertColumns[i];
+        }
+
+        var insertReaders = new (IProperty Property, Func<object, object?>? ReadValue)[insertColumns.Count];
+        object? discriminatorResolvedValue = discriminator is null ? null : ModelBinder.ConvertToProvider(discriminator, discriminatorValue);
+        for (var i = 0; i < insertColumns.Count; i++)
+        {
+            var property = insertColumns[i];
+            if (ReferenceEquals(property, discriminator))
+            {
+                insertReaders[i] = (property, null);
+            }
+            else if (flattenedByProperty.TryGetValue(property, out var flattened))
+            {
+                var containerGetter = flattened.ContainerGetter;
+                var accessor = flattened.Accessor;
+                insertReaders[i] = (property, instance => ReadFlattened(containerGetter, accessor, instance));
+            }
+            else
+            {
+                var accessor = ModelBinder.CreateMemberAccessor(property);
+                insertReaders[i] = (property, instance => accessor.Convert(accessor.Read(instance)));
+            }
+        }
+
         foreach (var row in builder.Rows)
         {
             var insertValues = new List<BoundAssignment>(insertColumns.Count);
-            foreach (var property in insertColumns)
+            var instance = row!;
+            foreach (var (property, readValue) in insertReaders)
             {
-                var raw = ReferenceEquals(property, discriminator)
-                    ? discriminatorValue
-                    : ModelBinder.ReadMemberValue(property, row!);
-
+                // A null reader marks the discriminator column (a shadow property):
+                // its value is the fixed, already-converted discriminator value.
                 insertValues.Add(new BoundAssignment
                 {
                     Property = property,
-                    Value = ModelBinder.ConvertToProvider(property, raw)
+                    Value = readValue is null ? discriminatorResolvedValue : readValue(instance)
                 });
             }
 
-            // EF Core pattern: conflict columns are prefix of insertColumns → direct index, no LINQ First scan
+            // EF Core pattern: conflict columns are prefix of insertColumns -> direct index, no LINQ First scan
             var keyValues = new object?[conflictProperties.Count];
             for (var i = 0; i < conflictProperties.Count; i++)
             {
@@ -595,6 +748,40 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
 
         var bindableProperties = bindableList.ToArray();
 
+        // Resolution hoisted out of the row loop (see CreateMemberAccessor): the hot path
+        // below only invokes immutable delegates per row. Accessors are resolved lazily so
+        // paths that never use them (delete-only, explicit match) pay no resolution cost.
+        var keyAccessors = match is null
+            ? primaryKey.Properties.Select(static p => (Property: p, Accessor: ModelBinder.CreateMemberAccessor(p))).ToArray()
+            : [];
+        var bindableAccessors = update
+            ? bindableProperties.Select(static p => (Property: p, Accessor: ModelBinder.CreateMemberAccessor(p))).ToArray()
+            : [];
+
+        // Flattened value columns (complex properties, table-sharing owned navigations)
+        // are not root properties, so GetProperties() above never enumerates them and an
+        // entity-row update would silently keep their old DB values. Reuse the upsert
+        // payload enumeration/readers, filtered to bindable scalars exactly like the root
+        // list (and upsert's full-row matched-update list). JSON-mapped (ToJson) containers
+        // stay excluded by design: the helper skips them, the same boundary as the upsert
+        // INSERT payload; write a JSON container via Set(x => x.Contact, ...) instead.
+        // Resolved once per batch and only for updates, so models without flattened
+        // members pay a one-time empty enumeration here, never per-row work.
+        ModelBinder.FlattenedInsertColumn[] flattenedColumns = [];
+        if (update)
+        {
+            var flattenedColumnsList = new List<ModelBinder.FlattenedInsertColumn>();
+            foreach (var column in ModelBinder.GetFlattenedInsertColumns(entityType))
+            {
+                if (ModelBinder.IsBindableScalar(column.Property))
+                {
+                    flattenedColumnsList.Add(column);
+                }
+            }
+
+            flattenedColumns = flattenedColumnsList.ToArray();
+        }
+
         // Hoisted out of the per-row loop: resolves every mapped property through the EF
         // model and fixes the And/Or tree exactly once. Null when the match expression is
         // not a shape the plan models, in which case each row takes the rewrite below.
@@ -608,12 +795,12 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
 
             if (match is null)
             {
-                foreach (var keyProperty in primaryKey.Properties)
+                foreach (var (keyProperty, keyAccessor) in keyAccessors)
                 {
                     operation.PredicateParts.Add(new SqlBinaryNode(
                         SqlBinaryOperator.Equal,
                         new SqlColumnNode(keyProperty),
-                        new SqlParameterNode(ModelBinder.ConvertToProvider(keyProperty, ModelBinder.ReadMemberValue(keyProperty, row!)))));
+                        new SqlParameterNode(keyAccessor.Convert(keyAccessor.Read(row!)))));
                 }
             }
             else if (matchPlan is not null)
@@ -629,9 +816,30 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
 
             if (update)
             {
-                foreach (var property in bindableProperties)
+                foreach (var (property, accessor) in bindableAccessors)
                 {
-                    operation.Assignments.Add(ModelBinder.CreateAssignment(property, ModelBinder.ReadMemberValue(property, row!)));
+                    // Same as CreateAssignment minus the per-row re-resolution: values are
+                    // still converted with the property's model-scoped converter. Writability
+                    // is guaranteed by the IsBindableScalar filter that built this list
+                    // (ValueGenerated.Never, non-shadow, has CLR member), so per-row
+                    // EnsureWritable checks were redundant, not relied upon.
+                    operation.Assignments.Add(new BoundAssignment
+                    {
+                        Property = property,
+                        Value = accessor.Convert(accessor.Read(row!))
+                    });
+                }
+
+                // Flattened columns after the root scalars (same order as the upsert
+                // payload). ReadFlattened binds NULL for a null container; writability
+                // is guaranteed by the IsBindableScalar filter above, as for root columns.
+                foreach (var column in flattenedColumns)
+                {
+                    operation.Assignments.Add(new BoundAssignment
+                    {
+                        Property = column.Property,
+                        Value = ReadFlattened(column.ContainerGetter, column.Accessor, row!)
+                    });
                 }
             }
 

@@ -1,4 +1,7 @@
+using System.Buffers;
 using System.Text;
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
 
 namespace NSLabs.EFCore.Extensions.Internal;
@@ -8,7 +11,7 @@ internal static class SqliteSqlGenerator
     internal const int MaxParametersPerCommand = 999;
 
     // Large-IN mark (docs/DESIGN.md "Large IN lists"): lists above this many non-null
-    // values use the single-param json_each path. Internal const in v1 — no public option.
+    // values use the single-param json_each path. Internal const in v1; no public option.
     internal const int LargeListThreshold = 50;
 
     public static IReadOnlyList<SqlChunkPlan> Generate(IReadOnlyList<BoundOperation> operations, int maxParametersPerCommand)
@@ -160,28 +163,16 @@ internal static class SqliteSqlGenerator
     {
         var table = QuoteTable(operation.EntityType);
 
+        // Plain UPDATE/DELETE correlate navigation subqueries to the (unaliased) target table.
+        emitter.OuterTable = table;
+
         switch (operation.Kind)
         {
             case BulkOperationKind.Update:
                 if (operation.Assignments.Count == 0)
                     throw new InvalidOperationException($"Update operation #{operation.GlobalIndex} has no assignments.");
                 sql.Append("UPDATE ").Append(table).Append(" SET ");
-                for (var i = 0; i < operation.Assignments.Count; i++)
-                {
-                    if (i > 0) sql.Append(", ");
-                    var assignment = operation.Assignments[i];
-                    sql.Append(Quote(ModelBinder.GetColumnName(assignment.Property, operation.EntityType)))
-                       .Append(" = ");
-
-                    if (assignment.ValueExpression is not null)
-                    {
-                        emitter.Emit(sql, assignment.ValueExpression, operation.EntityType);
-                    }
-                    else
-                    {
-                        emitter.EmitValue(sql, assignment.Value);
-                    }
-                }
+                EmitAssignments(emitter, sql, operation.Assignments, operation.EntityType, alias: null);
                 break;
 
             case BulkOperationKind.Delete:
@@ -240,24 +231,14 @@ internal static class SqliteSqlGenerator
 
         sql.Append("UPDATE SET ");
 
+        // SQLite upsert has no target alias (its matched-update path is the bare-column
+        // style pinned by SqliteUpsertGoldenSqlTests); the correlated outer qualifier for
+        // navigation subqueries is the bare quoted target table name, like plain UPDATE.
+        emitter.OuterTable = table;
+
         if (operation.Assignments.Count > 0)
         {
-            for (var i = 0; i < operation.Assignments.Count; i++)
-            {
-                if (i > 0) sql.Append(", ");
-                var assignment = operation.Assignments[i];
-                sql.Append(Quote(ModelBinder.GetColumnName(assignment.Property, entityType)))
-                   .Append(" = ");
-
-                if (assignment.ValueExpression is not null)
-                {
-                    emitter.Emit(sql, assignment.ValueExpression, entityType);
-                }
-                else
-                {
-                    emitter.EmitValue(sql, assignment.Value);
-                }
-            }
+            EmitAssignments(emitter, sql, operation.Assignments, entityType, alias: null);
         }
         else
         {
@@ -273,6 +254,122 @@ internal static class SqliteSqlGenerator
         {
             sql.Append(" WHERE ");
             emitter.EmitGuard(sql, guard, entityType);
+        }
+    }
+
+    // Tier 3 JSON writes (Task 7 mirror): per-path assignments on one container fold into
+    // a single nested json_set chain at the FIRST path-Set's position, in user call order
+    // (inner = first Set): json_set(json_set("Contact", '$.City', @p0), '$.ZipCode', @p1).
+    // Whole-container writes are ordinary column assignments whose value is the bind-time
+    // serialized document string. Provider difference vs SQL Server's JSON_MODIFY tier
+    // (Task 11 docs): a SQL NULL patch value makes json_set store a JSON null at the path
+    // instead of removing the member. Emission consumes one parameter per path value -
+    // the planners already count each path assignment as 1, so budgets and @pK agree.
+    private static void EmitAssignments(
+        ParameterEmitter emitter,
+        StringBuilder sql,
+        IReadOnlyList<BoundAssignment> assignments,
+        IEntityType entityType,
+        string? alias)
+    {
+        var emittedAny = false;
+        HashSet<string>? foldedContainers = null;
+
+        for (var i = 0; i < assignments.Count; i++)
+        {
+            var assignment = assignments[i];
+            if (assignment.JsonPatchPath is not null)
+            {
+                foldedContainers ??= new HashSet<string>(StringComparer.Ordinal);
+                if (!foldedContainers.Add(assignment.ContainerColumnName!))
+                {
+                    // This container was already folded at its first path-Set's position.
+                    continue;
+                }
+            }
+
+            if (emittedAny)
+            {
+                sql.Append(", ");
+            }
+
+            emittedAny = true;
+
+            if (assignment.JsonPatchPath is not null)
+            {
+                // The folded patch chain is the NEW VALUE of the container column,
+                // positioned here at the first path-Set's place in the SET list.
+                sql.Append(Quote(assignment.ContainerColumnName!)).Append(" = ");
+                EmitJsonPatchChain(emitter, sql, assignments, assignment.ContainerColumnName!, entityType, alias);
+                continue;
+            }
+
+            // Whole-container writes address the container column by name; there is no IProperty.
+            var column = assignment.ContainerColumnName is not null
+                ? Quote(assignment.ContainerColumnName)
+                : Quote(ModelBinder.GetColumnName(assignment.Property!, entityType));
+            sql.Append(column).Append(" = ");
+
+            if (assignment.ValueExpression is not null)
+            {
+                emitter.Emit(sql, assignment.ValueExpression, entityType, alias);
+            }
+            else
+            {
+                emitter.EmitValue(sql, assignment.Value);
+            }
+        }
+    }
+
+    private static void EmitJsonPatchChain(
+        ParameterEmitter emitter,
+        StringBuilder sql,
+        IReadOnlyList<BoundAssignment> assignments,
+        string containerColumnName,
+        IEntityType entityType,
+        string? alias)
+    {
+        var patchCount = 0;
+        for (var i = 0; i < assignments.Count; i++)
+        {
+            if (assignments[i].JsonPatchPath is not null && assignments[i].ContainerColumnName == containerColumnName)
+            {
+                patchCount++;
+            }
+        }
+
+        // One json_set wrapper per patch; the (alias-qualified) container column is the
+        // innermost expression, so the FIRST Set lands innermost; mirroring the SQL
+        // Server JSON_MODIFY tier's nesting semantics exactly.
+        for (var i = 0; i < patchCount; i++)
+        {
+            sql.Append("json_set(");
+        }
+
+        ParameterEmitter.AppendAlias(sql, alias);
+        sql.Append(Quote(containerColumnName));
+
+        for (var i = 0; i < assignments.Count; i++)
+        {
+            var assignment = assignments[i];
+            if (assignment.JsonPatchPath is null || assignment.ContainerColumnName != containerColumnName)
+            {
+                continue;
+            }
+
+            sql.Append(", '");
+            ParameterEmitter.AppendJsonPathLiteral(sql, assignment.JsonPatchPath);
+            sql.Append("', ");
+            if (assignment.ValueExpression is not null)
+            {
+                emitter.Emit(sql, assignment.ValueExpression, entityType, alias);
+            }
+            else
+            {
+                emitter.EmitValue(sql, assignment.Value);
+            }
+
+            sql.Append(')');
         }
     }
 
@@ -295,7 +392,7 @@ internal static class SqliteSqlGenerator
     }
 
     // Fast-aware total: IN nodes cost 1 on the fast path, nonNullCount otherwise
-    // (shared LargeListHelper rule — same pure rule the emitter uses, so plans and params agree).
+    // (shared LargeListHelper rule; same pure rule the emitter uses, so plans and params agree).
     private static int CountDecidedTotal(BoundOperation operation, bool opOverBudget)
     {
         var count = 0;
@@ -325,7 +422,15 @@ internal static class SqliteSqlGenerator
         SqlLikeNode => 1,
         SqlInNode inNode => LargeListHelper.DecidedInCost(inNode, LargeListThreshold, opOverBudget),
         SqlIsEmptyNode => 0,
-        _ => 0
+        // Same recursion semantics as the other providers' counting walks: navigation
+        // subqueries contribute whatever their inner expression costs (0 today).
+        SqlNavigationNode navigation => CountDecidedNode(navigation.Inner, opOverBudget),
+        SqlJsonValueNode => 0,
+        // Contract (fix round 1): every node type reachable from SET-RHS translation must
+        // be enumerated above with the same recursion semantics as LargeListHelper.SlowCountNode,
+        // so planning and emission can never silently disagree. (SQL emission for navigation
+        // nodes lands with the Tier 7 mirror; counting already agrees across providers.)
+        _ => throw new NotSupportedException($"Node '{node.GetType().Name}' is not handled by CountDecidedNode.")
     };
 
     private static int CountDecidedMethodArgs(SqlMethodCallNode method, bool opOverBudget)
@@ -374,11 +479,28 @@ internal static class SqliteSqlGenerator
 
         public ParameterEmitter(int capacity = 8) => _parameters = new List<SqlParam>(capacity);
 
+        // Quoted outer qualifier ("Items") for the outermost reference-navigation
+        // subquery of the statement currently being emitted. Set per statement
+        // (EmitStatement / EmitInsertOnConflict); SQLite has no target alias, so both
+        // statement shapes correlate to the bare quoted target table name.
+        public string OuterTable
+        {
+            get => _outerTable;
+            set => _outerTable = value;
+        }
+
+        private string _outerTable = "";
+
+        // Reference-navigation subquery counter: reset per statement so the n{k} aliases
+        // are deterministic (n0, n1, ... in emission order, depth-first).
+        private int _navCounter;
+
         public void BeginOperation(bool opOverBudget, bool guardOverBudget)
         {
             _opOverBudget = opOverBudget;
             _guardOverBudget = guardOverBudget;
             _inGuard = false;
+            _navCounter = 0;
         }
 
         public void EmitGuard(StringBuilder sql, SqlNode node, IEntityType entityType)
@@ -394,7 +516,7 @@ internal static class SqliteSqlGenerator
             }
         }
 
-        // P4: direct emission — every branch appends into the chunk's StringBuilder instead of
+        // P4: direct emission; every branch appends into the chunk's StringBuilder instead of
         // building an intermediate expression string. Emission order is unchanged, so parameter
         // numbering (@p0, @p1, ...) and generated SQL stay byte-identical.
         public void Emit(StringBuilder sql, SqlNode node, IEntityType entityType, string? alias = null)
@@ -402,10 +524,12 @@ internal static class SqliteSqlGenerator
             switch (node)
             {
                 case SqlColumnNode column:
+                    AppendAlias(sql, alias);
                     sql.Append(Quote(ModelBinder.GetColumnName(column.Property, entityType)));
                     break;
 
                 case SqlBooleanNode boolean:
+                    AppendAlias(sql, alias);
                     sql.Append(Quote(ModelBinder.GetColumnName(boolean.Property, entityType))).Append(" = 1");
                     break;
 
@@ -413,7 +537,22 @@ internal static class SqliteSqlGenerator
                     EmitValue(sql, parameter.Value);
                     break;
 
+                case SqlNullCheckNode { JsonValue: { } jsonNull } nullCheck:
+                    // IS [NOT] NULL over a JSON read: the null test applies to the read
+                    // expression, not to a column (SQLite JSON paths and NULL containers
+                    // both read NULL through json_extract).
+                    EmitJsonScalar(sql, jsonNull, alias);
+                    sql.Append(nullCheck.IsNotNull ? " IS NOT NULL" : " IS NULL");
+                    break;
+                case SqlNullCheckNode { Navigation: { } navNull } nullCheck:
+                    // IS [NOT] NULL over the navigation subquery: the null test applies
+                    // to the subquery result (NULL when no related row matches).
+                    EmitNavigation(sql, navNull, entityType, alias);
+                    sql.Append(nullCheck.IsNotNull ? " IS NOT NULL" : " IS NULL");
+                    break;
+
                 case SqlNullCheckNode nullCheck:
+                    AppendAlias(sql, alias);
                     sql.Append(Quote(ModelBinder.GetColumnName(nullCheck.Property, entityType)))
                         .Append(nullCheck.IsNotNull ? " IS NOT NULL" : " IS NULL");
                     break;
@@ -460,6 +599,14 @@ internal static class SqliteSqlGenerator
                     EmitIsEmpty(sql, empty, entityType, alias);
                     break;
 
+                case SqlNavigationNode navigation:
+                    EmitNavigation(sql, navigation, entityType, alias);
+                    break;
+
+                case SqlJsonValueNode json:
+                    EmitJsonScalar(sql, json, alias);
+                    break;
+
                 case SqlBinaryNode { Operator: SqlBinaryOperator.And or SqlBinaryOperator.Or } logical:
                     sql.Append('(');
                     Emit(sql, logical.Left, entityType, alias);
@@ -473,13 +620,172 @@ internal static class SqliteSqlGenerator
                     break;
 
                 case SqlBinaryNode comparison:
-                    Emit(sql, comparison.Left, entityType, alias);
+                    EmitComparisonOperand(sql, comparison.Left, comparison.Right, entityType, alias);
                     sql.Append(' ').Append(RenderComparison(comparison.Operator)).Append(' ');
-                    Emit(sql, comparison.Right, entityType, alias);
+                    EmitComparisonOperand(sql, comparison.Right, comparison.Left, entityType, alias);
                     break;
 
                 default:
                     throw new NotSupportedException($"Cannot emit node '{node.GetType().Name}'.");
+            }
+        }
+
+        // (SELECT "n{k}"."inner" FROM "related" AS "n{k}" WHERE "inner join col" = "outer join col" ...)
+        // ANSI correlated scalar subquery, mirroring the SQL Server tier with SQLite quoting.
+        // The inner expression is emitted against the related entity with the subquery alias,
+        // so terminal scalars come out alias-qualified ("n0"."Amount") and a nested navigation
+        // (multi-hop) recurses with the enclosing subquery alias as its outer qualifier.
+        // The outermost qualifier is the statement's OuterTable (the bare quoted target table
+        // for plain UPDATE and upsert matched-update alike). Multi-column joins are AND-joined
+        // in FK property order.
+        private void EmitNavigation(StringBuilder sql, SqlNavigationNode node, IEntityType entityType, string? alias)
+        {
+            var navigationAlias = "n" + _navCounter++;
+            var related = node.RelatedEntityType;
+            var foreignKey = node.Navigation.ForeignKey;
+
+            // Join sides: when the FK is declared on the departure (outer) side, the inner
+            // columns are the principal key properties; otherwise the inner columns are the
+            // FK properties (declared on the related table).
+            IReadOnlyList<IProperty> innerProperties;
+            IReadOnlyList<IProperty> outerProperties;
+            if (node.ForeignKeyOnOuter)
+            {
+                innerProperties = foreignKey.PrincipalKey.Properties;
+                outerProperties = foreignKey.Properties;
+            }
+            else
+            {
+                innerProperties = foreignKey.Properties;
+                outerProperties = foreignKey.PrincipalKey.Properties;
+            }
+
+            sql.Append("(SELECT ");
+            Emit(sql, node.Inner, related, navigationAlias);
+            sql.Append(" FROM ")
+                .Append(QuoteTable(related))
+                .Append(" AS ")
+                .Append(Quote(navigationAlias))
+                .Append(" WHERE ");
+
+            var outerQualifier = alias is not null ? Quote(alias) : _outerTable;
+            for (var i = 0; i < innerProperties.Count; i++)
+            {
+                if (i > 0)
+                {
+                    sql.Append(" AND ");
+                }
+
+                sql.Append(Quote(navigationAlias)).Append('.')
+                    .Append(Quote(ModelBinder.GetColumnName(innerProperties[i], related)))
+                    .Append(" = ")
+                    .Append(outerQualifier)
+                    .Append('.')
+                    .Append(Quote(ModelBinder.GetColumnName(outerProperties[i], entityType)));
+            }
+
+            sql.Append(')');
+        }
+
+        // json_extract path literal read for a JSON-mapped member, e.g.
+        // json_extract("Contact", '$.City'). SQLite verdict (pinned by the Task 7 goldens):
+        // NO CAST for typed (non-string) terminals; unlike SQL Server's typed JSON_VALUE
+        // (fixed nvarchar(4000) return, so EF casts), json_extract returns the JSON value's
+        // natural type (INTEGER for numbers, TEXT for strings) and comparisons coerce under
+        // SQLite's flexible typing, so a cast would be a no-op. The container column is never
+        // wrapped: json_extract over a NULL container is NULL, so no COALESCE is injected
+        // (the user composes one via ?? if they want it).
+        private static void EmitJsonScalar(StringBuilder sql, SqlJsonValueNode node, string? alias)
+        {
+            sql.Append("json_extract(");
+            AppendAlias(sql, alias);
+            sql.Append(Quote(node.ContainerColumnName)).Append(", '");
+            AppendJsonPathLiteral(sql, node.JsonPath);
+            sql.Append("')");
+        }
+
+        // TimeOnly/TimeSpan JSON comparisons: EF's SQLite JSON writer formats these
+        // differently from the Microsoft.Data.Sqlite binder (TimeOnly "10:30:00.0000000"
+        // vs binder "10:30:00"; TimeSpan "1:30:30" vs binder "01:30:30"), so a raw CLR
+        // parameter can never equal the stored text. Format the parameter with EF's own
+        // JSON writer for the scalar (the same writer whole-document writes use) instead.
+        // DateTime/DateTimeOffset/decimal are deliberately untouched: EF's writer and the
+        // binder already produce identical provider strings for them (space-separated
+        // DateTime, decimal-as-text), so their parameters stay raw CLR values.
+        private void EmitComparisonOperand(StringBuilder sql, SqlNode operand, SqlNode other, IEntityType entityType, string? alias)
+        {
+            if (operand is SqlParameterNode parameter
+                && other is SqlJsonValueNode json
+                && TryFormatJsonComparisonParameter(json.ScalarProperty, parameter.Value, out var formatted))
+            {
+                EmitValue(sql, formatted);
+                return;
+            }
+
+            Emit(sql, operand, entityType, alias);
+        }
+
+        private static bool TryFormatJsonComparisonParameter(IProperty property, object? value, out string formatted)
+        {
+            formatted = "";
+            if (value is not (TimeOnly or TimeSpan))
+            {
+                return false;
+            }
+
+            var clrType = Nullable.GetUnderlyingType(property.ClrType) ?? property.ClrType;
+            if (clrType != value.GetType()
+                || property.GetValueConverter() is not null
+                || property.GetRelationalTypeMapping()?.Converter is not null)
+            {
+                return false;
+            }
+
+            var readerWriter = property.GetRelationalTypeMapping()?.JsonValueReaderWriter;
+            if (readerWriter is null)
+            {
+                return false;
+            }
+
+            var buffer = new ArrayBufferWriter<byte>();
+            using (var writer = new Utf8JsonWriter(buffer))
+            {
+                readerWriter.ToJson(writer, value);
+                writer.Flush();
+            }
+
+            var token = Encoding.UTF8.GetString(buffer.WrittenSpan);
+            formatted = token.Length >= 2 && token[0] == '"'
+                ? JsonSerializer.Deserialize<string>(token) ?? ""
+                : token;
+            return true;
+        }
+
+        // EF names are identifiers, so quotes cannot normally occur; the scan keeps the
+        // literal safe if a renamed JSON property ever contains one.
+        // Accessed by the enclosing class's JSON patch emitters (same declaration space).
+        internal static void AppendJsonPathLiteral(StringBuilder sql, string path)
+        {
+            for (var i = 0; i < path.Length; i++)
+            {
+                var c = path[i];
+                if (c == '\'')
+                {
+                    sql.Append("''");
+                }
+                else
+                {
+                    sql.Append(c);
+                }
+            }
+        }
+
+        // Accessed by the enclosing class's JSON patch emitters (same declaration space).
+        internal static void AppendAlias(StringBuilder sql, string? alias)
+        {
+            if (alias is not null)
+            {
+                sql.Append('"').Append(alias).Append('"').Append('.');
             }
         }
 
@@ -561,12 +867,12 @@ internal static class SqliteSqlGenerator
         }
 
         // Emits the argument at a fixed position (extra arguments are ignored, a missing one
-        // throws the same index exception the string-returning emitter threw) — matches the
+        // throws the same index exception the string-returning emitter threw); matches the
         // pre-P4 fixed-arity emission exactly.
         private void EmitArg(StringBuilder sql, SqlMethodCallNode method, int index, IEntityType entityType, string? alias)
             => Emit(sql, method.Args[index], entityType, alias);
 
-        // Emits every argument joined with ", " — for arities already pinned by a `when` guard.
+        // Emits every argument joined with ", "; for arities already pinned by a `when` guard.
         private void EmitArgs(StringBuilder sql, SqlMethodCallNode method, IEntityType entityType, string? alias)
         {
             for (var i = 0; i < method.Args.Count; i++)
@@ -617,7 +923,7 @@ internal static class SqliteSqlGenerator
                     break;
 
                 case "SUBSTRING":
-                    // SUBSTR(col, start, len) — SQLite. Two arguments when the count is not 3,
+                    // SUBSTR(col, start, len); SQLite. Two arguments when the count is not 3,
                     // exactly like the pre-P4 emitter (including its index-out-of-range failure).
                     sql.Append("SUBSTR(");
                     EmitArg(sql, method, 0, entityType, alias);

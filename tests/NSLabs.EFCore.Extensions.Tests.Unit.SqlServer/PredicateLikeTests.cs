@@ -150,4 +150,87 @@ public class PredicateLikeTests
         Assert.Contains("IN (", sql);
         Assert.Contains("AND", sql);
     }
+
+    // Review item 9: predicate helpers accepted only direct root members, while
+    // equality on the same flattened member works. Flattened receivers resolve to
+    // the same column the equality path binds.
+    [Fact]
+    public void Flattened_string_Contains_renders_like_on_flattened_column()
+    {
+        var (sql, pars) = Harness.GenerateSingle(b => b.Update<Item>(op => op.Where(x => x.Details.City!.Contains("Port")).Set(x => x.Key3, 1)));
+        Assert.Contains("[Details_City] LIKE @p", sql);
+        Assert.Contains("%Port%", pars.First(v => v.Value?.ToString()?.Contains("Port") == true).Value?.ToString() ?? "");
+    }
+
+    [Fact]
+    public void Flattened_string_Equals_renders_equal_on_flattened_column()
+    {
+        var (sql, _) = Harness.GenerateSingle(b => b.Update<Item>(op => op.Where(x => x.Details.City!.Equals("Portland")).Set(x => x.Key3, 1)));
+        Assert.Contains("[Details_City] = @p", sql);
+    }
+
+    [Fact]
+    public void Flattened_IsNullOrEmpty_renders_is_null_or_empty_on_flattened_column()
+    {
+        var (sql, _) = Harness.GenerateSingle(b => b.Update<Item>(op => op.Where(x => string.IsNullOrEmpty(x.Details.City)).Set(x => x.Key3, 1)));
+        Assert.Contains("[Details_City] IS NULL", sql);
+        Assert.Contains("= @p", sql);
+    }
+
+    [Fact]
+    public void Flattened_EF_Like_renders_like_on_flattened_column()
+    {
+        var (sql, _) = Harness.GenerateSingle(b => b.Update<Item>(op => op.Where(x => EF.Functions.Like(x.Details.Street, "%test%")).Set(x => x.Key3, 1)));
+        Assert.Contains("[Details_Street] LIKE @p", sql);
+    }
+
+    [Fact]
+    public void Flattened_collection_Contains_renders_in_on_flattened_column()
+    {
+        var zones = new List<int> { 1, 2 };
+        var (sql, _) = Harness.GenerateSingle(b => b.Update<Item>(op => op
+            .Where(x => zones.Contains(x.Details.Zone) && Enumerable.Contains(zones, x.Details.Zone))
+            .Set(x => x.Key3, 1)));
+        Assert.Contains("[Details_Zone] IN", sql);
+    }
+
+    [Fact]
+    public void Json_string_helper_throws_naming_the_json_member()
+    {
+        var ex = Assert.Throws<NotSupportedException>(() => Harness.GenerateSingle(b => b.Update<Customer>(op => op
+            .Where(x => x.Contact!.City!.Contains("a"))
+            .Set(x => x.Name, "n"))));
+
+        Assert.Contains("JSON member", ex.Message);
+        Assert.Contains("x.Contact.City", ex.Message);
+        Assert.DoesNotContain("is not part of the EF model", ex.Message);
+    }
+
+    // Review item 10: whole-container null checks reached the "not part of the
+    // EF model" diagnostic for a mapped member. They must name the actual shape.
+    [Fact]
+    public void Whole_json_container_null_check_throws_naming_the_container()
+    {
+        var ex = Assert.Throws<NotSupportedException>(() => Harness.GenerateSingle(b => b.Update<Customer>(op => op
+            .Where(x => x.Contact == null)
+            .Set(x => x.Name, "n"))));
+
+        Assert.Contains("whole", ex.Message);
+        Assert.Contains("container", ex.Message);
+        Assert.Contains("Customer.Contact", ex.Message);
+        Assert.DoesNotContain("is not part of the EF model", ex.Message);
+    }
+
+    [Fact]
+    public void Whole_flattened_container_null_check_throws_naming_the_container()
+    {
+        var ex = Assert.Throws<NotSupportedException>(() => Harness.GenerateSingle(b => b.Update<Item>(op => op
+            .Where(x => x.Details == null)
+            .Set(x => x.Key3, 1))));
+
+        Assert.Contains("whole", ex.Message);
+        Assert.Contains("container", ex.Message);
+        Assert.Contains("Item.Details", ex.Message);
+        Assert.DoesNotContain("is not part of the EF model", ex.Message);
+    }
 }

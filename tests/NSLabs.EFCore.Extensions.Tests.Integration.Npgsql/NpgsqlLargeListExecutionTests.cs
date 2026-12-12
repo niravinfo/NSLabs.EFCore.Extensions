@@ -19,7 +19,8 @@ public class NpgsqlLargeListExecutionTests : NpgsqlTestBase
         await using (var context = Fixture.CreateContext())
         {
             await context.Items.Where(x => x.Id >= baseId && x.Id < baseId + 6000).ExecuteDeleteAsync();
-            context.Items.AddRange(ids.Select(id => new Item { Id = id, Key1 = "before", Key2 = 0 }));
+            // Key2 keeps tracked seeds alternate-key unique (Task 1's {Key1, Key2} alternate key).
+            context.Items.AddRange(ids.Select(id => new Item { Id = id, Key1 = "before", Key2 = id }));
             await context.SaveChangesAsync();
         }
 
@@ -84,8 +85,9 @@ public class NpgsqlLargeListExecutionTests : NpgsqlTestBase
         await using (var context = Fixture.CreateContext())
         {
             // Set-based seed: 50k rows in one round trip (generate_series).
+            // Key2 = g and the Details_* values keep the raw seed valid for the {Key1, Key2} alternate key and the flattened Details complex property.
             await context.Database.ExecuteSqlRawAsync(
-                """DELETE FROM "Items" WHERE "Id" >= {0}; INSERT INTO "Items" ("Id", "Key1", "Key2", "Key3", "Status", "Active", "CreatedAt") SELECT g, 'smoke', 0, 0, 0, FALSE, now() FROM generate_series({0}, {1}) g""",
+                """DELETE FROM "Items" WHERE "Id" >= {0}; INSERT INTO "Items" ("Id", "Key1", "Key2", "Key3", "Status", "Active", "CreatedAt", "Details_Street", "Details_City", "Details_Zone") SELECT g, 'smoke', g, 0, 0, FALSE, now(), '', NULL, 0 FROM generate_series({0}, {1}) g""",
                 baseId, baseId + 49999);
         }
 
@@ -119,6 +121,7 @@ public class NpgsqlLargeListExecutionTests : NpgsqlTestBase
             {
                 Id = i,
                 Key1 = "n",
+                Key2 = i, // alternate-key-unique (Task 1's {Key1, Key2} alternate key)
                 ParentId = i is 81001 or 81002 ? 81001 : i == 81003 ? 99999 : null
             }));
             await context.SaveChangesAsync();

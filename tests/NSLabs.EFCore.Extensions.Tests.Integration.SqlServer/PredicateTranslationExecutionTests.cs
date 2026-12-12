@@ -142,21 +142,23 @@ public class PredicateTranslationExecutionTests : SqlServerTestBase
         await using (var seed = Fixture.CreateContext())
         {
             await seed.Items.ExecuteDeleteAsync();
-            seed.Items.Add(new Item { Id = 7051, Key1 = "", Key2 = 0 });
+            seed.Items.Add(new Item { Id = 7051, Key1 = "", Key2 = 7051 });
             seed.Items.Add(new Item { Id = 7052, Key1 = "notempty", Key2 = 0 });
-            // Key1 is non-nullable in TestModel, so null case is via IsNull check on nullable ParentId
-            seed.Items.Add(new Item { Id = 7053, Key1 = "", Key2 = 0 });
+            // A single empty-Key1 row: with Task 1's {Key1, Key2} alternate key, two rows whose
+            // Key1 is "" can never both carry Key2 = 88 after the update, so that shape is not
+            // representable (the Sqlite suite uses the same single-empty-row convention).
+            // Key1 is non-nullable in TestModel, so the null side of IsNullOrEmpty is not seedable.
             await seed.SaveChangesAsync();
         }
 
         await using (var ctx = Fixture.CreateContext())
         {
             var r = await ctx.BulkExecuteAsync(b => b.Update<Item>(op => op.Where(x => string.IsNullOrEmpty(x.Key1)).Set(x => x.Key2, 88)));
-            Assert.Equal(2, r.TotalRowsAffected);
+            Assert.Equal(1, r.TotalRowsAffected);
         }
 
         await using var verify = Fixture.CreateContext();
-        var d = await verify.Items.AsNoTracking().Where(x => x.Id >= 7051 && x.Id <= 7053).ToDictionaryAsync(x => x.Id);
+        var d = await verify.Items.AsNoTracking().Where(x => x.Id >= 7051 && x.Id <= 7052).ToDictionaryAsync(x => x.Id);
         Assert.Equal(88, d[7051].Key2);
         Assert.Equal(0, d[7052].Key2);
     }

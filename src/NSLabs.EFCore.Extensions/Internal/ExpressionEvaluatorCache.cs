@@ -5,6 +5,16 @@ using System.Runtime.ExceptionServices;
 
 namespace NSLabs.EFCore.Extensions.Internal;
 
+/// <summary>
+/// CLR-metadata-only expression evaluator cache.
+/// </summary>
+/// <remarks>
+/// Caching &amp; lifetime policy note: this cache is exempt from the
+/// model-scoped storage rule (see <see cref="ModelScopedCache"/>). Its keys are pure CLR
+/// metadata (MemberInfo, Type, fixed expression-shape structs) and its values pure
+/// compiled delegates; no reference to any EF <c>IModel</c>/metadata object is retained -
+/// so it is assembly-bounded and safe by design.
+/// </remarks>
 internal static class ExpressionEvaluatorCache
 {
     private static readonly ConcurrentDictionary<MemberInfo, Func<object?, object?>> GetterCache = new();
@@ -198,7 +208,7 @@ internal static class ExpressionEvaluatorCache
     {
         // Keep the lambda's natural return type: adding Expression.Convert(object)
         // makes compilation itself more expensive than the DynamicInvoke it avoids.
-        // Only compilation is retried — invoking must happen exactly once.
+        // Only compilation is retried; invoking must happen exactly once.
         Delegate compiled;
         try
         {

@@ -93,7 +93,7 @@ public class ComputedSetExecutionTests : SqlServerTestBase
         const int id = 10103;
         await using (var seed = Fixture.CreateContext())
         {
-            seed.Items.Add(new Item { Id = id, Key2 = 7, Key3 = 8 });
+            seed.Items.Add(new Item { Id = id, Key1 = "cs-col2col", Key2 = 7, Key3 = 8 });
             await seed.SaveChangesAsync();
         }
 
@@ -116,7 +116,7 @@ public class ComputedSetExecutionTests : SqlServerTestBase
         const int id = 10104;
         await using (var seed = Fixture.CreateContext())
         {
-            seed.Items.Add(new Item { Id = id, Key2 = 5 });
+            seed.Items.Add(new Item { Id = id, Key1 = "cs-neg", Key2 = 5 });
             await seed.SaveChangesAsync();
         }
 
@@ -147,7 +147,7 @@ public class ComputedSetExecutionTests : SqlServerTestBase
         const int id = 10105;
         await using (var seed = Fixture.CreateContext())
         {
-            seed.Items.Add(new Item { Id = id, Key2 = 20, Key3 = 6 });
+            seed.Items.Add(new Item { Id = id, Key1 = "cs-div", Key2 = 20, Key3 = 6 });
             await seed.SaveChangesAsync();
         }
 
@@ -198,7 +198,7 @@ public class ComputedSetExecutionTests : SqlServerTestBase
         const int id = 10107;
         await using (var seed = Fixture.CreateContext())
         {
-            seed.Items.Add(new Item { Id = id, Key2 = 10 });
+            seed.Items.Add(new Item { Id = id, Key1 = "cs-seq", Key2 = 10 });
             await seed.SaveChangesAsync();
         }
 
@@ -229,8 +229,8 @@ public class ComputedSetExecutionTests : SqlServerTestBase
         const int idSequential = 10109;
         await using (var seed = Fixture.CreateContext())
         {
-            seed.Items.Add(new Item { Id = idAtomic, Key2 = 10, Key3 = 5 });
-            seed.Items.Add(new Item { Id = idSequential, Key2 = 10, Key3 = 5 });
+            seed.Items.Add(new Item { Id = idAtomic, Key1 = "cs-atomic", Key2 = 10, Key3 = 5 });
+            seed.Items.Add(new Item { Id = idSequential, Key1 = "cs-sequential", Key2 = 10, Key3 = 5 });
             await seed.SaveChangesAsync();
         }
 
@@ -335,7 +335,7 @@ public class ComputedSetExecutionTests : SqlServerTestBase
                 .Add(u => u.MatchOn(x => x.Code)
                     .UpdateWhen(x => !x.Active)
                     .Update(x => x.Name, x => x.Name + "_suffix")
-                    .Insert(new Customer { Code = code, Name = "Ignored" })));
+                    .Insert(new Customer { Code = code, Name = "Ignored", Profile = SeedProfiles.Valid })));
 
             Assert.Equal(0, result.Operations[0].RowsAffected);
         }
@@ -355,7 +355,7 @@ public class ComputedSetExecutionTests : SqlServerTestBase
                 .Add(u => u.MatchOn(x => x.Code)
                     .UpdateWhen(x => !x.Active)
                     .Update(x => x.Name, x => x.Name + "_suffix")
-                    .Insert(new Customer { Code = code, Name = "Ignored" })));
+                    .Insert(new Customer { Code = code, Name = "Ignored", Profile = SeedProfiles.Valid })));
 
             Assert.Equal(1, result.Operations[0].RowsAffected);
         }
@@ -402,7 +402,7 @@ public class ComputedSetExecutionTests : SqlServerTestBase
                 .Add(u => u.MatchOn(x => x.Code)
                     .Update(x => x.Name, x => x.Name + "_upd")
                     .Update(x => x.Active, true)
-                    .Insert(new Customer { Code = codeExisting, Name = "Ignored", Active = false })));
+                    .Insert(new Customer { Code = codeExisting, Name = "Ignored", Active = false, Profile = SeedProfiles.Valid })));
 
             Assert.Equal(1, result.TotalRowsAffected);
         }
@@ -414,8 +414,8 @@ public class ComputedSetExecutionTests : SqlServerTestBase
                     .Update(x => x.Name, x => x.Name + "_upd")
                     .Insert(new[]
                     {
-                        new Customer { Code = codeExisting, Name = "Old2", Active = false },
-                        new Customer { Code = codeNew, Name = "New", Active = true }
+                        new Customer { Code = codeExisting, Name = "Old2", Active = false, Profile = SeedProfiles.Valid },
+                        new Customer { Code = codeNew, Name = "New", Active = true, Profile = SeedProfiles.Valid }
                     })));
 
             Assert.Equal(2, result.TotalRowsAffected);
@@ -433,7 +433,7 @@ public class ComputedSetExecutionTests : SqlServerTestBase
         const int id = 10110;
         await using (var seed = Fixture.CreateContext())
         {
-            seed.Items.Add(new Item { Id = id, Key2 = 3, Key3 = 4 });
+            seed.Items.Add(new Item { Id = id, Key1 = "cs-zero", Key2 = 3, Key3 = 4 });
             await seed.SaveChangesAsync();
         }
 
@@ -488,7 +488,7 @@ public class ComputedSetExecutionTests : SqlServerTestBase
             {
                 b.Update<Item>(op => op.Where(x => x.Id == itemId).Set(x => x.Key2, x => x.Key2 * 10));
                 b.Update<Order>(op => op.Where(x => x.OrderNo == orderNo).Set(x => x.Amount, x => x.Amount + 5m));
-                b.Upsert<Customer>(u => u.MatchOn(x => x.Code).Insert(new Customer { Code = "COMP-MULTI-C", Name = "Hi", Active = true }));
+                b.Upsert<Customer>(u => u.MatchOn(x => x.Code).Insert(new Customer { Code = "COMP-MULTI-C", Name = "Hi", Active = true, Profile = SeedProfiles.Valid }));
             });
 
             Assert.Equal(3, result.TotalRowsAffected);

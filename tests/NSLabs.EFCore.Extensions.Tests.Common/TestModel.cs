@@ -28,6 +28,16 @@ public class Item
     public DateTime CreatedAt { get; set; }
 
     public string NotMapped { get; set; } = "";
+
+    public string? OrderNo { get; set; }
+
+    public Order? Order { get; set; }
+
+    public Order? ExplicitOrder { get; set; }
+
+    public CustomerComp? CustomerPair { get; set; }
+
+    public ItemDetails Details { get; set; } = new();
 }
 
 public class Order
@@ -37,6 +47,12 @@ public class Order
     public decimal Amount { get; set; }
 
     public OrderStatus Status { get; set; }
+
+    public int? ExplicitOrderItemId { get; set; }
+
+    public Item? ExplicitOrderedItem { get; set; }
+
+    public List<Customer> Customers { get; set; } = new();
 }
 
 public class Customer
@@ -48,6 +64,84 @@ public class Customer
     public string Name { get; set; } = "";
 
     public bool Active { get; set; }
+
+    public CustomerProfile Profile { get; set; } = new();
+
+    public ContactInfo? Contact { get; set; }
+}
+
+public class ItemDetails
+{
+    public string Street { get; set; } = "";
+
+    public string? City { get; set; }
+
+    public int Zone { get; set; }
+}
+
+public class CustomerProfile
+{
+    public string DisplayName { get; set; } = "";
+
+    public DateTime VerifiedAt { get; set; }
+}
+
+public class ContactInfo
+{
+    public string Email { get; set; } = "";
+
+    public string? City { get; set; }
+
+    public int ZipCode { get; set; }
+}
+
+public class JsonEnumContact
+{
+    public string? City { get; set; }
+
+    public OrderStatus Status { get; set; }
+
+    public bool Vip { get; set; }
+}
+
+public class JsonEnumCustomer
+{
+    public int Id { get; set; }
+
+    public string Name { get; set; } = "";
+
+    public JsonEnumContact? Contact { get; set; }
+}
+
+// Typed (non-string/int/enum) JSON scalars, for provider JSON-read comparison tests:
+// EF's SQLite JSON writer stores these in its own formats (see SQLite golden tests).
+public class TypedJsonContact
+{
+    public DateTime Created { get; set; }
+
+    public decimal Amount { get; set; }
+
+    public TimeOnly At { get; set; }
+
+    public TimeSpan Span { get; set; }
+}
+
+public class TypedJsonCustomer
+{
+    public int Id { get; set; }
+
+    public string Name { get; set; } = "";
+
+    public TypedJsonContact? Contact { get; set; }
+}
+
+public class CustomerComp
+{
+    public string Code1 { get; set; } = "";
+
+    public string Code2 { get; set; } = "";
+
+    public string Tier { get; set; } = "";
 }
 
 public class AuditLog
@@ -91,7 +185,12 @@ public class TestDbContext : DbContext
 
     public DbSet<Customer> Customers => Set<Customer>();
 
+    public DbSet<CustomerComp> CustomerComps => Set<CustomerComp>();
+
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
+
+    public DbSet<JsonEnumCustomer> JsonEnumCustomers => Set<JsonEnumCustomer>();
+    public DbSet<TypedJsonCustomer> TypedJsonCustomers => Set<TypedJsonCustomer>();
 
     protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
     {
@@ -103,6 +202,14 @@ public class TestDbContext : DbContext
         // Provider-neutral base: no store-generated SQL here.
         // SqlServer fixtures add HasComputedColumnSql("GETDATE()") for CreatedAt;
         // Sqlite fixtures leave CreatedAt as a regular property.
+        // Shadow FK columns on CustomerComp for the Item.CustomerPair one-to-one;
+        // declared before the relationship so the types match Item.Key1 (string) / Key2 (int).
+        modelBuilder.Entity<CustomerComp>(e =>
+        {
+            e.Property<string?>("ItemKey1");
+            e.Property<int?>("ItemKey2");
+        });
+
         modelBuilder.Entity<Item>(entity =>
         {
             entity.ToTable("Items");
@@ -110,6 +217,15 @@ public class TestDbContext : DbContext
             entity.Property(x => x.Id).ValueGeneratedOnAdd();
             entity.Property(x => x.Status).HasConversion<int>();
             entity.Ignore(x => x.NotMapped);
+            entity.HasAlternateKey(x => new { x.Key1, x.Key2 });
+            entity.ComplexProperty(x => x.Details);
+            entity.HasOne(x => x.Order)
+                .WithMany()
+                .HasForeignKey(x => x.OrderNo);
+            entity.HasOne(x => x.CustomerPair)
+                .WithOne()
+                .HasForeignKey<CustomerComp>("ItemKey1", "ItemKey2")
+                .HasPrincipalKey<Item>(x => new { x.Key1, x.Key2 });
         });
 
         modelBuilder.Entity<Order>(entity =>
@@ -117,12 +233,45 @@ public class TestDbContext : DbContext
             entity.ToTable("Orders");
             entity.HasKey(x => x.OrderNo);
             entity.Property(x => x.Status).HasConversion<int>();
+            entity.HasOne(x => x.ExplicitOrderedItem)
+                .WithOne(x => x.ExplicitOrder)
+                .HasForeignKey<Order>(x => x.ExplicitOrderItemId);
+            entity.HasMany(x => x.Customers)
+                .WithOne()
+                .HasForeignKey("OrderNo")
+                .IsRequired(false);
         });
 
         modelBuilder.Entity<Customer>(entity =>
         {
             entity.ToTable("Customers");
             entity.HasKey(x => x.Id);
+            entity.OwnsOne(x => x.Profile);
+            entity.OwnsOne(x => x.Contact, b => b.ToJson());
+        });
+
+        modelBuilder.Entity<JsonEnumCustomer>(entity =>
+        {
+            entity.ToTable("JsonEnumCustomers");
+            entity.HasKey(x => x.Id);
+            entity.OwnsOne(x => x.Contact, b =>
+            {
+                b.ToJson();
+                b.Property(x => x.Status).HasConversion<string>();
+            });
+        });
+
+        modelBuilder.Entity<TypedJsonCustomer>(entity =>
+        {
+            entity.ToTable("TypedJsonCustomers");
+            entity.HasKey(x => x.Id);
+            entity.OwnsOne(x => x.Contact, b => b.ToJson());
+        });
+
+        modelBuilder.Entity<CustomerComp>(entity =>
+        {
+            entity.ToTable("CustomerComps");
+            entity.HasKey(x => new { x.Code1, x.Code2 });
         });
 
         modelBuilder.Entity<AuditLog>(entity =>

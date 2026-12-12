@@ -1,4 +1,5 @@
 using System.Text;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
 
 namespace NSLabs.EFCore.Extensions.Internal;
@@ -10,7 +11,7 @@ internal static class SqlServerSqlGenerator
     private const string SourceAlias = "s";
 
     // Large-IN mark (docs/DESIGN.md "Large IN lists"): lists above this many non-null
-    // values use the single-param OPENJSON path. Internal const in v1 — no public option.
+    // values use the single-param OPENJSON path. Internal const in v1; no public option.
     internal const int LargeListThreshold = 100;
 
     public static IReadOnlyList<SqlChunkPlan> Generate(IReadOnlyList<BoundOperation> operations, int maxParametersPerCommand, int sqlServerCompatibilityLevel = 150)
@@ -92,7 +93,7 @@ internal static class SqlServerSqlGenerator
         var guardOverBudget =
             LargeListHelper.SlowGuardUnitTotal(spec.Guard, operation.Assignments, perRowCost) > maxParametersPerCommand;
 
-        // EF Core pattern: manual loop vs LINQ Sum — avoids enumerator alloc in hot ExpandUpsert
+        // EF Core pattern: manual loop vs LINQ Sum; avoids enumerator alloc in hot ExpandUpsert
         var fixedCost = CountDecidedNode(spec.Guard, guardOverBudget);
         for (var i = 0; i < operation.Assignments.Count; i++)
         {
@@ -155,7 +156,7 @@ internal static class SqlServerSqlGenerator
         }
 
         var emitter = new ParameterEmitter(Math.Max(estimatedParamCount, 4), sqlServerCompatibilityLevel);
-        // EF Core pattern: StringBuilderCache (ThreadStatic pooling, max 1024) — reduces Gen0 per BuildChunk in hot loops
+        // EF Core pattern: StringBuilderCache (ThreadStatic pooling, max 1024); reduces Gen0 per BuildChunk in hot loops
         var sql = StringBuilderCache.Acquire(256 + (units.Count * 180) + (distinctIndices.Count * 32));
 
         try
@@ -233,6 +234,9 @@ internal static class SqlServerSqlGenerator
     {
         var table = Quote(ModelBinder.GetTableName(operation.EntityType));
 
+        // Plain UPDATE/DELETE correlate navigation subqueries to the (unaliased) target table.
+        emitter.OuterTable = table;
+
         switch (operation.Kind)
         {
             case BulkOperationKind.Update:
@@ -242,27 +246,7 @@ internal static class SqlServerSqlGenerator
                 }
 
                 sql.Append("UPDATE ").Append(table).Append(" SET ");
-
-                for (var i = 0; i < operation.Assignments.Count; i++)
-                {
-                    if (i > 0)
-                    {
-                        sql.Append(", ");
-                    }
-
-                    var assignment = operation.Assignments[i];
-                    sql.Append(Quote(ModelBinder.GetColumnName(assignment.Property, operation.EntityType)))
-                        .Append(" = ");
-
-                    if (assignment.ValueExpression is not null)
-                    {
-                        emitter.Emit(sql, assignment.ValueExpression, operation.EntityType);
-                    }
-                    else
-                    {
-                        emitter.EmitValue(sql, assignment.Value);
-                    }
-                }
+                EmitAssignments(emitter, sql, operation.Assignments, operation.EntityType, alias: null);
 
                 break;
 
@@ -283,6 +267,10 @@ internal static class SqlServerSqlGenerator
     {
         var spec = operation.UpsertSpec!;
         var entityType = operation.EntityType;
+
+        // The MERGE target is aliased [t]; correlated subqueries in the matched update
+        // qualify outer references with that alias (matching the ambient alias passed to Emit).
+        emitter.OuterTable = "[" + TargetAlias + "]";
 
         sql.Append("MERGE INTO ")
             .Append(Quote(ModelBinder.GetTableName(entityType)))
@@ -313,7 +301,7 @@ internal static class SqlServerSqlGenerator
             sql.Append(')');
         }
 
-        // EF Core pattern: manual loop vs Select+ToArray+string.Join — avoids 2 allocs per MERGE
+        // EF Core pattern: manual loop vs Select+ToArray+string.Join; avoids 2 allocs per MERGE
         sql.Append(") AS [")
             .Append(SourceAlias)
             .Append("] (");
@@ -348,26 +336,7 @@ internal static class SqlServerSqlGenerator
 
             if (operation.Assignments.Count > 0)
             {
-                for (var i = 0; i < operation.Assignments.Count; i++)
-                {
-                    if (i > 0)
-                    {
-                        sql.Append(", ");
-                    }
-
-                    var assignment = operation.Assignments[i];
-                    sql.Append(Quote(ModelBinder.GetColumnName(assignment.Property, entityType)))
-                        .Append(" = ");
-
-                    if (assignment.ValueExpression is not null)
-                    {
-                        emitter.Emit(sql, assignment.ValueExpression, entityType, TargetAlias);
-                    }
-                    else
-                    {
-                        emitter.EmitValue(sql, assignment.Value);
-                    }
-                }
+                EmitAssignments(emitter, sql, operation.Assignments, entityType, alias: TargetAlias);
             }
             else
             {
@@ -415,7 +384,7 @@ internal static class SqlServerSqlGenerator
             return;
         }
 
-        // EF Core pattern: manual loop vs string.Join + Select — avoids LINQ alloc per UPDATE/DELETE
+        // EF Core pattern: manual loop vs string.Join + Select; avoids LINQ alloc per UPDATE/DELETE
         for (var i = 0; i < operation.PredicateParts.Count; i++)
         {
             if (i > 0)
@@ -427,8 +396,123 @@ internal static class SqlServerSqlGenerator
         }
     }
 
+    // Tier 3 JSON writes: per-path assignments on one container fold into a single nested
+    // JSON_MODIFY chain at the FIRST path-Set's position, in user call order (inner = first
+    // Set): JSON_MODIFY(JSON_MODIFY([Contact], '$.City', @p0), '$.ZipCode', @p1). Whole-container
+    // writes are ordinary column assignments whose value is the bind-time serialized document.
+    // Plain-column statements take exactly the branches they took before (same column quoting,
+    // same value emission, same parameter order), so non-JSON goldens stay byte-identical.
+    // Emission consumes one parameter per path value; the planners already count each
+    // path assignment as 1, so chunk boundaries and emitted @pK agree by construction.
+    private static void EmitAssignments(
+        ParameterEmitter emitter,
+        StringBuilder sql,
+        IReadOnlyList<BoundAssignment> assignments,
+        IEntityType entityType,
+        string? alias)
+    {
+        var emittedAny = false;
+        HashSet<string>? foldedContainers = null;
+
+        for (var i = 0; i < assignments.Count; i++)
+        {
+            var assignment = assignments[i];
+            if (assignment.JsonPatchPath is not null)
+            {
+                foldedContainers ??= new HashSet<string>(StringComparer.Ordinal);
+                if (!foldedContainers.Add(assignment.ContainerColumnName!))
+                {
+                    // This container was already folded at its first path-Set's position.
+                    continue;
+                }
+            }
+
+            if (emittedAny)
+            {
+                sql.Append(", ");
+            }
+
+            emittedAny = true;
+
+            if (assignment.JsonPatchPath is not null)
+            {
+                // The folded patch chain is the NEW VALUE of the container column,
+                // positioned here at the first path-Set's place in the SET list.
+                sql.Append(Quote(assignment.ContainerColumnName!)).Append(" = ");
+                EmitJsonPatchChain(emitter, sql, assignments, assignment.ContainerColumnName!, entityType, alias);
+                continue;
+            }
+
+            // Whole-container writes address the container column by name; there is no IProperty.
+            var column = assignment.ContainerColumnName is not null
+                ? Quote(assignment.ContainerColumnName)
+                : Quote(ModelBinder.GetColumnName(assignment.Property!, entityType));
+            sql.Append(column).Append(" = ");
+
+            if (assignment.ValueExpression is not null)
+            {
+                emitter.Emit(sql, assignment.ValueExpression, entityType, alias);
+            }
+            else
+            {
+                emitter.EmitValue(sql, assignment.Value);
+            }
+        }
+    }
+
+    private static void EmitJsonPatchChain(
+        ParameterEmitter emitter,
+        StringBuilder sql,
+        IReadOnlyList<BoundAssignment> assignments,
+        string containerColumnName,
+        IEntityType entityType,
+        string? alias)
+    {
+        var patchCount = 0;
+        for (var i = 0; i < assignments.Count; i++)
+        {
+            if (assignments[i].JsonPatchPath is not null && assignments[i].ContainerColumnName == containerColumnName)
+            {
+                patchCount++;
+            }
+        }
+
+        // One JSON_MODIFY wrapper per patch; the (alias-qualified) container column is the
+        // innermost expression, so the FIRST Set lands innermost; EF's own nesting shape.
+        for (var i = 0; i < patchCount; i++)
+        {
+            sql.Append("JSON_MODIFY(");
+        }
+
+        ParameterEmitter.AppendAlias(sql, alias);
+        sql.Append(Quote(containerColumnName));
+
+        for (var i = 0; i < assignments.Count; i++)
+        {
+            var assignment = assignments[i];
+            if (assignment.JsonPatchPath is null || assignment.ContainerColumnName != containerColumnName)
+            {
+                continue;
+            }
+
+            sql.Append(", '");
+            ParameterEmitter.AppendJsonPathLiteral(sql, assignment.JsonPatchPath);
+            sql.Append("', ");
+            if (assignment.ValueExpression is not null)
+            {
+                emitter.Emit(sql, assignment.ValueExpression, entityType, alias);
+            }
+            else
+            {
+                emitter.EmitValue(sql, assignment.Value);
+            }
+
+            sql.Append(')');
+        }
+    }
+
     // Fast-aware total: IN nodes cost 1 on the fast path, nonNullCount otherwise
-    // (shared LargeListHelper rule — same pure rule the emitter uses, so plans and params agree).
+    // (shared LargeListHelper rule; same pure rule the emitter uses, so plans and params agree).
     private static int CountDecidedTotal(BoundOperation operation, bool opOverBudget)
     {
         // EF Core pattern: manual loop vs LINQ Sum
@@ -463,7 +547,14 @@ internal static class SqlServerSqlGenerator
         SqlLikeNode => 1,
         SqlInNode inNode => LargeListHelper.DecidedInCost(inNode, LargeListThreshold, opOverBudget),
         SqlIsEmptyNode => 0,
-        _ => 0
+        // Correlated subquery: join columns come from EF metadata, so it costs 0 parameters
+        // (whatever its inner expression costs is recursed into).
+        SqlNavigationNode navigation => CountDecidedNode(navigation.Inner, opOverBudget),
+        SqlJsonValueNode => 0,
+        // Contract (fix round 1): every node type reachable from SET-RHS translation must be
+        // enumerated above with the same recursion semantics LargeListHelper.SlowCountNode
+        // uses, so planning and emission can never silently disagree. Unknown = loud failure.
+        _ => throw new NotSupportedException($"Node '{node.GetType().Name}' is not handled by CountDecidedNode.")
     };
 
     private static int CountDecidedMethodArgs(SqlMethodCallNode method, bool opOverBudget)
@@ -490,7 +581,7 @@ internal static class SqlServerSqlGenerator
     }
 
     // OpOverBudget/GuardOverBudget ride along so the emitter reuses the exact decisions
-    // counting made (pure functions of the same inputs — agreement by construction).
+    // counting made (pure functions of the same inputs; agreement by construction).
     // For upsert units both flags carry the guard-unit decision; assignments never
     // contain IN nodes, so either flag would agree for them.
     private readonly record struct PendingUnit(
@@ -518,6 +609,22 @@ internal static class SqlServerSqlGenerator
 
         private bool _inGuard;
 
+        // Quoted outer qualifier ([Items] / [t]) for the outermost reference-navigation
+        // subquery of the statement currently being emitted. Set per statement
+        // (EmitStatement/EmitMerge), read only by EmitNavigation; a non-null ambient
+        // alias passed into Emit still wins (the MERGE target [t] reaches Emit as one).
+        public string OuterTable
+        {
+            get => _outerTable;
+            set => _outerTable = value;
+        }
+
+        private string _outerTable = "";
+
+        // Reference-navigation subquery counter: reset per statement so the n{k} aliases
+        // are deterministic (n0, n1, ... in emission order, depth-first).
+        private int _navCounter;
+
         public ParameterEmitter(int capacity = 8, int compatibilityLevel = 150)
         {
             _parameters = new List<SqlParam>(capacity);
@@ -529,6 +636,7 @@ internal static class SqlServerSqlGenerator
             _opOverBudget = opOverBudget;
             _guardOverBudget = guardOverBudget;
             _inGuard = false;
+            _navCounter = 0;
         }
 
         public void EmitGuard(StringBuilder sql, SqlNode node, IEntityType entityType, string? alias)
@@ -544,7 +652,7 @@ internal static class SqlServerSqlGenerator
             }
         }
 
-        // P4: direct emission — every branch appends into the chunk's StringBuilder instead of
+        // P4: direct emission; every branch appends into the chunk's StringBuilder instead of
         // building an intermediate expression string. Emission order is unchanged, so parameter
         // numbering (@p0, @p1, ...) and generated SQL stay byte-identical.
         public void Emit(StringBuilder sql, SqlNode node, IEntityType entityType, string? alias = null)
@@ -563,6 +671,19 @@ internal static class SqlServerSqlGenerator
 
                 case SqlParameterNode parameter:
                     EmitValue(sql, parameter.Value);
+                    break;
+
+                case SqlNullCheckNode { JsonValue: { } jsonNull } nullCheck:
+                    // IS [NOT] NULL over a JSON read (review fix round 1): the null test
+                    // applies to the read expression, not to a column.
+                    EmitJsonScalar(sql, jsonNull, alias);
+                    sql.Append(nullCheck.IsNotNull ? " IS NOT NULL" : " IS NULL");
+                    break;
+                case SqlNullCheckNode { Navigation: { } navNull } nullCheck:
+                    // IS [NOT] NULL over the navigation subquery: the null test applies
+                    // to the subquery result (NULL when no related row matches).
+                    EmitNavigation(sql, navNull, entityType, alias);
+                    sql.Append(nullCheck.IsNotNull ? " IS NOT NULL" : " IS NULL");
                     break;
 
                 case SqlNullCheckNode nullCheck:
@@ -613,6 +734,14 @@ internal static class SqlServerSqlGenerator
                     EmitIsEmpty(sql, empty, entityType, alias);
                     break;
 
+                case SqlNavigationNode navigation:
+                    EmitNavigation(sql, navigation, entityType, alias);
+                    break;
+
+                case SqlJsonValueNode json:
+                    EmitJsonScalar(sql, json, alias);
+                    break;
+
                 case SqlBinaryNode { Operator: SqlBinaryOperator.And or SqlBinaryOperator.Or } logical:
                     sql.Append('(');
                     Emit(sql, logical.Left, entityType, alias);
@@ -640,6 +769,109 @@ internal static class SqlServerSqlGenerator
             }
         }
 
+        // (SELECT [n{k}].<inner> FROM <related table> AS [n{k}] WHERE <inner join col> = <outer join col> AND ...)
+        // The inner expression is emitted against the related entity with the subquery alias,
+        // so terminal scalars come out alias-qualified ([n0].[Amount]) and a nested navigation
+        // (multi-hop) recurses with the enclosing subquery alias as its outer qualifier.
+        // The outermost qualifier is the ambient alias ([t] in MERGE) or the plain UPDATE's
+        // target table (_outerTable). Multi-column joins are AND-joined in FK property order.
+        private void EmitNavigation(StringBuilder sql, SqlNavigationNode node, IEntityType entityType, string? alias)
+        {
+            var navigationAlias = "n" + _navCounter++;
+            var related = node.RelatedEntityType;
+            var foreignKey = node.Navigation.ForeignKey;
+
+            // Join sides: when the FK is declared on the departure (outer) side, the inner
+            // columns are the principal key properties; otherwise the inner columns are the
+            // FK properties (declared on the related table).
+            IReadOnlyList<IProperty> innerProperties;
+            IReadOnlyList<IProperty> outerProperties;
+            if (node.ForeignKeyOnOuter)
+            {
+                innerProperties = foreignKey.PrincipalKey.Properties;
+                outerProperties = foreignKey.Properties;
+            }
+            else
+            {
+                innerProperties = foreignKey.Properties;
+                outerProperties = foreignKey.PrincipalKey.Properties;
+            }
+
+            sql.Append("(SELECT ");
+            Emit(sql, node.Inner, related, navigationAlias);
+            sql.Append(" FROM ")
+                .Append(Quote(ModelBinder.GetTableName(related)))
+                .Append(" AS [")
+                .Append(navigationAlias)
+                .Append("] WHERE ");
+
+            var outerQualifier = alias is not null ? "[" + alias + "]" : _outerTable;
+            for (var i = 0; i < innerProperties.Count; i++)
+            {
+                if (i > 0)
+                {
+                    sql.Append(" AND ");
+                }
+
+                sql.Append('[').Append(navigationAlias).Append("].")
+                    .Append(Quote(ModelBinder.GetColumnName(innerProperties[i], related)))
+                    .Append(" = ")
+                    .Append(outerQualifier)
+                    .Append('.')
+                    .Append(Quote(ModelBinder.GetColumnName(outerProperties[i], entityType)));
+            }
+
+            sql.Append(')');
+        }
+
+        // JSON_VALUE path literal for a JSON-mapped member, e.g. JSON_VALUE([Contact], '$.City').
+        // EF parity, pinned by the Task 5 spike (EF 10.0.15 and 11.0.0 both emit exactly this
+        // on SQL Server): a typed (non-string) terminal reads via CAST(JSON_VALUE(...) AS {store
+        // type}) because JSON_VALUE returns nvarchar(4000); a string terminal is bare. The
+        // container column is never wrapped: JSON_VALUE over a NULL container is NULL, so no
+        // COALESCE is injected (the user composes one via ?? if they want it).
+        private void EmitJsonScalar(StringBuilder sql, SqlJsonValueNode node, string? alias)
+        {
+            var castType = node.ScalarProperty.ClrType == typeof(string)
+                ? null
+                : node.ScalarProperty.GetColumnType();
+
+            if (castType is not null)
+            {
+                sql.Append("CAST(");
+            }
+
+            sql.Append("JSON_VALUE(");
+            AppendAlias(sql, alias);
+            sql.Append(Quote(node.ContainerColumnName)).Append(", '");
+            AppendJsonPathLiteral(sql, node.JsonPath);
+            sql.Append("')");
+
+            if (castType is not null)
+            {
+                sql.Append(" AS ").Append(castType).Append(')');
+            }
+        }
+
+        // EF names are identifiers, so quotes cannot normally occur; the scan keeps the
+        // literal safe if a renamed JSON property ever contains one.
+        // Accessed by the enclosing class's JSON patch emitters (same declaration space).
+        internal static void AppendJsonPathLiteral(StringBuilder sql, string path)
+        {
+            for (var i = 0; i < path.Length; i++)
+            {
+                var c = path[i];
+                if (c == '\'')
+                {
+                    sql.Append("''");
+                }
+                else
+                {
+                    sql.Append(c);
+                }
+            }
+        }
+
         public void EmitValue(StringBuilder sql, object? value)
         {
             // The name string is still required by the returned SqlParam; only the surrounding
@@ -649,7 +881,8 @@ internal static class SqlServerSqlGenerator
             sql.Append(name);
         }
 
-        private static void AppendAlias(StringBuilder sql, string? alias)
+        // Accessed by the enclosing class's JSON patch emitters (same declaration space).
+        internal static void AppendAlias(StringBuilder sql, string? alias)
         {
             if (alias is not null)
             {
@@ -660,12 +893,12 @@ internal static class SqlServerSqlGenerator
         private static string WithAlias(string? alias) => alias is null ? "" : $"[{alias}].";
 
         // Emits the argument at a fixed position (extra arguments are ignored, a missing one
-        // throws the same index exception the string-returning emitter threw) — matches the
+        // throws the same index exception the string-returning emitter threw); matches the
         // pre-P4 fixed-arity emission exactly.
         private void EmitArg(StringBuilder sql, SqlMethodCallNode method, int index, IEntityType entityType, string? alias)
             => Emit(sql, method.Args[index], entityType, alias);
 
-        // Emits every argument joined with ", " — for arities already pinned by a `when` guard.
+        // Emits every argument joined with ", "; for arities already pinned by a `when` guard.
         private void EmitArgs(StringBuilder sql, SqlMethodCallNode method, IEntityType entityType, string? alias)
         {
             for (var i = 0; i < method.Args.Count; i++)
@@ -718,7 +951,7 @@ internal static class SqlServerSqlGenerator
 
         private void EmitMethod(StringBuilder sql, SqlMethodCallNode method, IEntityType entityType, string? alias)
         {
-            // EF Core pattern: switch with manual string building — avoids LINQ in CONCAT
+            // EF Core pattern: switch with manual string building; avoids LINQ in CONCAT
             switch (method.Method)
             {
                 case "UPPER":
@@ -778,7 +1011,7 @@ internal static class SqlServerSqlGenerator
                     break;
 
                 case "CONCAT":
-                    // Manual loop vs string.Join + Select — preserves Emit side-effects order
+                    // Manual loop vs string.Join + Select; preserves Emit side-effects order
                     sql.Append("CONCAT(");
                     EmitArgs(sql, method, entityType, alias);
                     sql.Append(')');
@@ -822,7 +1055,7 @@ internal static class SqlServerSqlGenerator
         private void EmitLeastGreatest(StringBuilder sql, SqlMethodCallNode method, IEntityType entityType, string? alias)
         {
             // LEAST/GREATEST require SQL Server 2022 (compatibility level 160+), mirroring EF Core.
-            // No CASE WHEN fallback: LEAST ignores NULLs while CASE WHEN takes the ELSE branch —
+            // No CASE WHEN fallback: LEAST ignores NULLs while CASE WHEN takes the ELSE branch -
             // fail fast instead of silently changing semantics.
             if (_compatibilityLevel < 160)
             {
@@ -937,7 +1170,7 @@ internal static class SqlServerSqlGenerator
 
             if (!UseFastIn(inNode, nonNulls.Count))
             {
-                // EF Core pattern: manual loop vs string.Join+Select — avoids enumerator alloc for IN lists
+                // EF Core pattern: manual loop vs string.Join+Select; avoids enumerator alloc for IN lists
                 sql.Append(col).Append(" IN (");
                 for (var i = 0; i < nonNulls.Count; i++)
                 {
@@ -963,7 +1196,7 @@ internal static class SqlServerSqlGenerator
         }
 
         // Single-param OPENJSON predicate. Typed WITH when the converted domain is
-        // exactly known; untyped default-schema fallback (`[v].[value]`) otherwise —
+        // exactly known; untyped default-schema fallback (`[v].[value]`) otherwise -
         // untyped is always result-identical via implicit conversion, only less seekable.
         private void EmitOpenJson(StringBuilder sql, string col, IProperty property, List<object?> nonNulls)
         {

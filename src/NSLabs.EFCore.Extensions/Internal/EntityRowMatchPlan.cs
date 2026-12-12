@@ -10,7 +10,7 @@ namespace NSLabs.EFCore.Extensions.Internal;
 /// Binding an entity-row batch used to rewrite the match lambda <em>per row</em>:
 /// an <see cref="ExpressionVisitor"/> traversal, a fresh constant, a fresh lambda, then a
 /// full <see cref="LinqPredicateTranslator"/> pass that re-resolved every mapped property
-/// through EF's model via <c>FindProperty</c> — for every row. The predicate's shape is
+/// through EF's model via <c>FindProperty</c>, once for every row. The predicate's shape is
 /// identical for every row, so all of that is hoisted here and computed once per batch:
 /// properties are resolved to <see cref="IProperty"/> and the And/Or tree is fixed. Per row
 /// only the values are read and wrapped, which is where the remaining cost lives.
@@ -18,7 +18,7 @@ namespace NSLabs.EFCore.Extensions.Internal;
 /// <remarks>
 /// <b>Correctness contract.</b> <see cref="TryCreate"/> returns <see langword="null"/> for
 /// every shape it does not fully model, and the caller then falls back to the original
-/// per-row rewrite. An unrecognised — or invalid — predicate therefore still produces
+/// per-row rewrite. An unrecognised or invalid predicate therefore still produces
 /// exactly what <see cref="LinqPredicateTranslator"/> produces, including its exceptions:
 /// the plan never has to reproduce a diagnostic, only a successful translation.
 /// EntityRowMatchPlanTests pins this by differentially comparing plan output
@@ -129,7 +129,8 @@ internal sealed class EntityRowMatchPlan
         return new ComparisonNode(
             LinqPredicateTranslator.ToOperator(binary.NodeType),
             columnProperty,
-            rowProperty,
+            ModelBinder.CreateMemberAccessor(columnProperty),
+            ModelBinder.CreateMemberAccessor(rowProperty),
             columnOnLeft: leftOnEntity);
     }
 
@@ -158,7 +159,8 @@ internal sealed class EntityRowMatchPlan
     private sealed class ComparisonNode(
         SqlBinaryOperator op,
         IProperty column,
-        IProperty rowProperty,
+        ModelBinder.MemberAccessor columnAccessor,
+        ModelBinder.MemberAccessor rowAccessor,
         bool columnOnLeft) : Node
     {
         // Equal/NotEqual rewrite an equality against null into an IS [NOT] NULL test;
@@ -169,7 +171,9 @@ internal sealed class EntityRowMatchPlan
 
         public override SqlNode Build(object row)
         {
-            var value = ModelBinder.ReadMemberValue(rowProperty, row);
+            // Resolution happened once per batch in TryBuildComparison; per row only the
+            // immutable delegates run (design doc: never resolve per row).
+            var value = rowAccessor.Read(row);
             var columnNode = new SqlColumnNode(column);
 
             // ConvertedInTree is always false here: it is set only by
@@ -182,11 +186,11 @@ internal sealed class EntityRowMatchPlan
                     return new SqlNullCheckNode(column, isNotNull: op == SqlBinaryOperator.NotEqual);
                 }
 
-                return Wrap(op, columnNode, ModelBinder.ConvertToProvider(column, value));
+                return Wrap(op, columnNode, columnAccessor.Convert(value));
             }
 
             // Mirrors the translator's relational branch: convert only a non-null value.
-            var operand = value is not null ? ModelBinder.ConvertToProvider(column, value) : value;
+            var operand = value is not null ? columnAccessor.Convert(value) : value;
             return Wrap(op, columnNode, operand);
         }
 

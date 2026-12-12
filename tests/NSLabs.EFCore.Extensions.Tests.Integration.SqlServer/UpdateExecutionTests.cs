@@ -16,7 +16,7 @@ public class UpdateExecutionTests : SqlServerTestBase
 
         await using (var context = Fixture.CreateContext())
         {
-            context.Items.Add(new Item { Id = id, Key1 = "before", Key2 = 0, Key3 = 0 });
+            context.Items.Add(new Item { Id = id, Key1 = "before", Key2 = id, Key3 = 0 });
             await context.SaveChangesAsync();
         }
 
@@ -81,7 +81,7 @@ public class UpdateExecutionTests : SqlServerTestBase
 
         await using (var context = Fixture.CreateContext())
         {
-            context.Items.Add(new Item { Id = id, Key1 = "a" });
+            context.Items.Add(new Item { Id = id, Key1 = "a", Key2 = id });
             await context.SaveChangesAsync();
         }
 
@@ -108,7 +108,7 @@ public class UpdateExecutionTests : SqlServerTestBase
 
         await using (var context = Fixture.CreateContext())
         {
-            context.Items.Add(new Item { Id = id, Key1 = "keep" });
+            context.Items.Add(new Item { Id = id, Key1 = "keep", Key2 = id });
             await context.SaveChangesAsync();
         }
 
@@ -137,7 +137,7 @@ public class UpdateExecutionTests : SqlServerTestBase
 
         await using (var seed = Fixture.CreateContext())
         {
-            seed.Items.Add(new Item { Id = id, Key1 = "keep" });
+            seed.Items.Add(new Item { Id = id, Key1 = "keep", Key2 = id });
             await seed.SaveChangesAsync();
         }
 
@@ -220,7 +220,7 @@ public class UpdateExecutionTests : SqlServerTestBase
         await using (var seed = Fixture.CreateContext())
         {
             await seed.Items.ExecuteDeleteAsync();
-            seed.Items.Add(new Item { Id = 9901, Key1 = "before", Key2 = 0, Key3 = 0 });
+            seed.Items.Add(new Item { Id = 9901, Key1 = "before", Key2 = 9901, Key3 = 0 });
             await seed.SaveChangesAsync();
         }
 
@@ -426,9 +426,10 @@ public class UpdateExecutionTests : SqlServerTestBase
         var ids = Enumerable.Range(9111, 5).ToArray();
         await using (var context = Fixture.CreateContext())
         {
+            // Key2 = id keeps tracked seeds alternate-key unique (Task 1's {Key1, Key2} alternate key).
             foreach (var id in ids)
             {
-                context.Items.Add(new Item { Id = id, Key1 = "orig" });
+                context.Items.Add(new Item { Id = id, Key1 = "orig", Key2 = id });
             }
 
             await context.SaveChangesAsync();
@@ -475,7 +476,7 @@ public class UpdateExecutionTests : SqlServerTestBase
         {
             foreach (var id in ids)
             {
-                seed.Items.Add(new Item { Id = id, Key1 = "orig" });
+                seed.Items.Add(new Item { Id = id, Key1 = "orig", Key2 = id });
             }
 
             await seed.SaveChangesAsync();

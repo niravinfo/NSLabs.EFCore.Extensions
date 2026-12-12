@@ -1,4 +1,5 @@
 using System.Linq.Expressions;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
 
 namespace NSLabs.EFCore.Extensions.Internal;
@@ -47,6 +48,18 @@ internal static class SetExpressionTranslator
             }
         }
 
+        // Nested member chains rooted at the entity parameter (x.Details.Zone, x.Profile.DisplayName).
+        // Captured-variable closures also take this branch but fail TryExtractMemberChain, which
+        // requires the chain to terminate in the lambda parameter itself.
+        if (ReferencesEntity(member.Expression, entityParameter))
+        {
+            var chain = new List<System.Reflection.MemberInfo>(2);
+            if (EntityMemberResolver.TryExtractMemberChain(member, entityParameter, chain))
+            {
+                return TranslateNestedMember(member, entityType, chain);
+            }
+        }
+
         // Captured closure or static member without entity reference -> parameter
         if (!ReferencesEntity(member, entityParameter))
         {
@@ -56,6 +69,174 @@ internal static class SetExpressionTranslator
 
         throw new NotSupportedException(
             $"Member access '{member}' is not supported in computed SET expressions. Only direct entity property access (x.Prop), x.Prop.Length, and captured variables are supported.");
+    }
+
+    private static SqlNode TranslateNestedMember(MemberExpression member, IEntityType entityType, List<System.Reflection.MemberInfo> chain)
+    {
+        var resolution = EntityMemberResolver.ResolveChain(entityType, chain);
+        if (resolution.Kind == MemberResolutionKind.ScalarColumn)
+        {
+            return new SqlColumnNode(resolution.ScalarProperty!);
+        }
+
+        if (resolution.Kind is MemberResolutionKind.ReferenceNavigation or MemberResolutionKind.CollectionNavigation)
+        {
+            // The chain hits a navigation hop: fold the chain from the (first) navigation hop
+            // into correlated scalar subqueries. A collection hop terminates the walk with its
+            // own message. ResolveChain stopped at the navigation but not its index; hop
+            // resolution is cached per metadata, so the rewalk below is two dictionary hits.
+            var navigationIndex = IndexOfFirstNavigationHop(entityType, chain);
+            return TranslateNavigationTail(entityType, chain, navigationIndex, member);
+        }
+
+        if (resolution.Kind == MemberResolutionKind.JsonScalar)
+        {
+            return ToJsonValueNode(resolution);
+        }
+
+        // Whole JSON containers are the JSON-write tier; the message is the
+        // pre-resolver diagnostic for nested member accesses, kept unchanged.
+        throw new NotSupportedException(
+            $"Member access '{member}' is not supported in computed SET expressions. Only direct entity property access (x.Prop), x.Prop.Length, and captured variables are supported.");
+    }
+
+    /// <summary>
+    /// Index of the first navigation hop in the chain, or -1 when the chain terminates
+    /// before any navigation. Mirrors ResolveChain's walk (complex hops continue, a
+    /// navigation ends the walk); reuses the resolver's per-hop cache.
+    /// </summary>
+    private static int IndexOfFirstNavigationHop(ITypeBase root, IReadOnlyList<System.Reflection.MemberInfo> chain)
+    {
+        var current = root;
+        for (var i = 0; i < chain.Count; i++)
+        {
+            var hop = current is IEntityType entityType
+                ? EntityMemberResolver.Resolve(entityType, chain[i])
+                : EntityMemberResolver.Resolve((IComplexType)current, chain[i]);
+
+            switch (hop.Kind)
+            {
+                case MemberResolutionKind.ComplexMember:
+                    current = hop.NextType!;
+                    break;
+
+                case MemberResolutionKind.ReferenceNavigation:
+                case MemberResolutionKind.CollectionNavigation:
+                    return i;
+
+                default:
+                    // Terminating hop (a scalar, or a JSON terminal) before any navigation is
+                    // intentional: -1 makes TranslateNestedMember skip the navigation fold.
+                    // JSON terminals then re-throw the generic unsupported-member message
+                    // (the JSON read/write tier handles them later); resolved scalars can
+                    // never reach here because ResolveChain returned ScalarColumn first.
+                    return -1;
+            }
+        }
+
+        return -1;
+    }
+
+    private static SqlJsonValueNode ToJsonValueNode(MemberResolution resolution)
+        => new(resolution.ContainerColumnName!, resolution.JsonPath!, resolution.ScalarProperty!);
+
+    /// <summary>
+    /// Resolves the tail of the chain (from the navigation hop at <paramref name="index"/> on)
+    /// into nested <see cref="SqlNavigationNode"/>s: each reference hop wraps the remaining
+    /// tail resolved against the related entity, until a terminal scalar column. Complex
+    /// hops inside the tail continue the walk (they flatten into related-table columns);
+    /// members nested inside a JSON container accumulate the container-relative path prefix
+    /// the root walk (<see cref="EntityMemberResolver.ResolveChain"/>) builds, so a nested
+    /// JSON scalar reads at its full path, and a JSON scalar with further members throws
+    /// instead of silently truncating the chain. Whole JSON containers keep the generic
+    /// diagnostic.
+    /// </summary>
+    private static SqlNode TranslateNavigationTail(ITypeBase departure, IReadOnlyList<System.Reflection.MemberInfo> chain, int index, MemberExpression member, string? jsonContainerMember = null, string? jsonPrefix = null)
+    {
+        if (index < 0 || index >= chain.Count)
+        {
+            // The navigation itself is the terminal value of the SET expression; a whole
+            // related entity is not a scalar. Existing diagnostic, kept unchanged.
+            throw new NotSupportedException(
+                $"Member access '{member}' is not supported in computed SET expressions. Only direct entity property access (x.Prop), x.Prop.Length, and captured variables are supported.");
+        }
+
+        var hop = departure is IEntityType entityType
+            ? EntityMemberResolver.Resolve(entityType, chain[index])
+            : EntityMemberResolver.Resolve((IComplexType)departure, chain[index]);
+
+        switch (hop.Kind)
+        {
+            case MemberResolutionKind.ScalarColumn:
+                if (index == chain.Count - 1)
+                {
+                    return new SqlColumnNode(hop.ScalarProperty!);
+                }
+
+                // Scalar mid-chain cannot be traversed; same diagnostic the resolver's walk emits.
+                throw new InvalidOperationException(
+                    $"Property '{departure.DisplayName()}.{chain[index + 1].Name}' is not part of the EF model and cannot be used in bulk operations.");
+
+            case MemberResolutionKind.ReferenceNavigation:
+            {
+                var navigation = hop.Navigation!;
+                var foreignKey = navigation.ForeignKey;
+                // Inner/outer join side: the declaring side of the FK is the side the subquery
+                // correlates FROM (outer) when it is the departure side. Navigations resolve
+                // from entity types only, so the cast above already established the entity.
+                var foreignKeyOnOuter = foreignKey.DeclaringEntityType.IsAssignableFrom((IEntityType)departure);
+                var inner = TranslateNavigationTail(navigation.TargetEntityType, chain, index + 1, member);
+                return new SqlNavigationNode(navigation, foreignKeyOnOuter, inner);
+            }
+
+            case MemberResolutionKind.ComplexMember:
+            {
+                // Mirror ResolveChain's container bookkeeping: the first JSON container hop
+                // is the column (it travels on the terminal hop), not a path segment; every
+                // nested complex hop after it is one prefix segment. The state resets at
+                // each navigation hop because the inner tail reads a different table.
+                var containerMember = jsonContainerMember;
+                var prefix = jsonPrefix;
+                if (containerMember is null && hop.ContainerColumnName is not null && hop.JsonPath is { } containerName)
+                {
+                    containerMember = containerName;
+                }
+                else if (containerMember is not null)
+                {
+                    var segment = hop.NextType?.GetJsonPropertyName() ?? chain[index].Name;
+                    EntityMemberResolver.ValidateJsonPathSegment(segment);
+                    prefix = prefix is null ? segment : prefix + "." + segment;
+                }
+
+                return TranslateNavigationTail(hop.NextType!, chain, index + 1, member, containerMember, prefix);
+            }
+
+            case MemberResolutionKind.CollectionNavigation:
+                throw new NotSupportedException(
+                    $"Member access '{member}' traverses a collection navigation and cannot be read in computed SET expressions. Only reference navigations (x.Related.Scalar) are supported.");
+
+            case MemberResolutionKind.JsonScalar:
+                // JSON scalar terminal inside a navigation tail: the value read composes
+                // inside the correlated subquery like any other terminal (nav + JSON), at
+                // the full container-relative path accumulated above. A JSON scalar is
+                // terminal: further members (e.g. x.Order.Contact.Created.Year) would
+                // silently truncate the chain, so throw the same mid-chain diagnostic
+                // the root walk and the ScalarColumn guard above use.
+                if (index != chain.Count - 1)
+                {
+                    throw new InvalidOperationException(
+                        $"Property '{departure.DisplayName()}.{chain[index + 1].Name}' is not part of the EF model and cannot be used in bulk operations.");
+                }
+
+                return jsonPrefix is null
+                    ? ToJsonValueNode(hop)
+                    : ToJsonValueNode(hop with { JsonPath = "$." + jsonPrefix + "." + hop.JsonPath!.Substring(2) });
+
+            default:
+                // Whole JSON container terminal: JSON writes are a later tier; keep the generic diagnostic.
+                throw new NotSupportedException(
+                    $"Member access '{member}' is not supported in computed SET expressions. Only direct entity property access (x.Prop), x.Prop.Length, and captured variables are supported.");
+        }
     }
 
     private static SqlNode TranslateConditional(ConditionalExpression conditional, IEntityType entityType, ParameterExpression entityParameter)
@@ -68,11 +249,48 @@ internal static class SetExpressionTranslator
     }
 
     private static SqlNode AsBooleanPredicate(SqlNode node)
-        => node switch
+    {
+        if (node is SqlColumnNode col && IsBoolClrType(col.Property.ClrType))
         {
-            SqlColumnNode col when col.Property.ClrType == typeof(bool) || col.Property.ClrType == typeof(bool?) => new SqlBooleanNode(col.Property),
+            return new SqlBooleanNode(col.Property);
+        }
+
+        // A bare bool JSON read or navigation subquery must not land in a boolean
+        // context raw: SQL Server rejects a non-predicate there (CASE WHEN / NOT /
+        // AND / OR). Compare it against one TRUE parameter, the same shape the
+        // column wrap gives via SqlBooleanNode ("[Col] = 1"). PostgreSQL/SQLite
+        // also accept the comparison, so no provider special-casing is needed.
+        // The terminal check unwraps the whole navigation chain: a multi-hop read
+        // is SqlNavigationNode{ SqlNavigationNode{ ... terminal } }.
+        return UnwrapNavigation(node) switch
+        {
+            SqlColumnNode terminalCol when IsBoolClrType(terminalCol.Property.ClrType) => TrueComparison(node),
+            SqlJsonValueNode json when IsBoolClrType(json.ScalarProperty.ClrType) => TrueComparison(node),
             _ => node
         };
+    }
+
+    /// <summary>
+    /// The terminal node of a navigation read: follows <see cref="SqlNavigationNode.Inner"/>
+    /// to the end of the chain (a column or a JSON read). Non-navigation nodes return
+    /// themselves, so direct reads and navigation reads share one terminal shape at the
+    /// call sites. Translation-time only; the walk is over the (tiny) navigation chain.
+    /// </summary>
+    private static SqlNode UnwrapNavigation(SqlNode node)
+    {
+        while (node is SqlNavigationNode navigation)
+        {
+            node = navigation.Inner;
+        }
+
+        return node;
+    }
+
+    private static bool IsBoolClrType(Type type)
+        => type == typeof(bool) || type == typeof(bool?);
+
+    private static SqlNode TrueComparison(SqlNode node)
+        => new SqlBinaryNode(SqlBinaryOperator.Equal, node, new SqlParameterNode(true));
 
     private static SqlNode TranslateMethodCall(MethodCallExpression call, IEntityType entityType, ParameterExpression entityParameter)
     {
@@ -123,7 +341,7 @@ internal static class SetExpressionTranslator
                 }
                 case "Concat" when call.Method.IsStatic:
                 {
-                    // EF Core pattern: manual loop vs Select.ToList — avoids enumerator alloc per CONCAT
+                    // EF Core pattern: manual loop vs Select.ToList; avoids enumerator alloc per CONCAT
                     var args = new List<SqlNode>(call.Arguments.Count);
                     for (var i = 0; i < call.Arguments.Count; i++)
                     {
@@ -239,24 +457,50 @@ internal static class SetExpressionTranslator
                 return new SqlNullCheckNode(lc.Property, isNotNull: isNotEqual);
             if (rightNode is SqlColumnNode rc && leftNode is SqlParameterNode lp && lp.Value is null)
                 return new SqlNullCheckNode(rc.Property, isNotNull: isNotEqual);
+            // JSON reads: same SQL three-valued-logic hazard as the predicate
+            // translator's == null handling; comparisons against null must become
+            // IS [NOT] NULL, never a bare = @null RHS (review fix round 1).
+            if (leftNode is SqlJsonValueNode jsonL && rightNode is SqlParameterNode rj && rj.Value is null)
+                return SqlNullCheckNode.Json(jsonL, isNotNull: isNotEqual);
+            if (rightNode is SqlJsonValueNode jsonR && leftNode is SqlParameterNode lj && lj.Value is null)
+                return SqlNullCheckNode.Json(jsonR, isNotNull: isNotEqual);
+            // Navigation reads: the correlated subquery reads NULL when no related
+            // row matches, so == null must test the subquery with IS [NOT] NULL;
+            // a bare = @null is UNKNOWN for every row (same hazard as JSON above).
+            if (leftNode is SqlNavigationNode navL && rightNode is SqlParameterNode rn && rn.Value is null)
+                return SqlNullCheckNode.ForNavigation(navL, isNotNull: isNotEqual);
+            if (rightNode is SqlNavigationNode navR && leftNode is SqlParameterNode ln && ln.Value is null)
+                return SqlNullCheckNode.ForNavigation(navR, isNotNull: isNotEqual);
+
+            // Non-null comparisons convert the parameter through the terminal
+            // scalar's converter, exactly like a direct read: a navigation read's
+            // terminal is the column/JSON node at the end of its chain, and the stored
+            // representation is the provider value (enum-as-string: "Shipped").
+            // (Parameters reach here enum-normalized to ints; the helper reconstructs.)
+            var leftTerminal = UnwrapNavigation(leftNode);
+            var rightTerminal = UnwrapNavigation(rightNode);
+            if (leftTerminal is SqlJsonValueNode jsonLCmp && rightNode is SqlParameterNode rightJsonParam && rightJsonParam.Value is not null)
+                rightNode = new SqlParameterNode(ModelBinder.ConvertJsonComparisonParameter(jsonLCmp.ScalarProperty, rightJsonParam.Value));
+            else if (rightTerminal is SqlJsonValueNode jsonRCmp && leftNode is SqlParameterNode leftJsonParam && leftJsonParam.Value is not null)
+                leftNode = new SqlParameterNode(ModelBinder.ConvertJsonComparisonParameter(jsonRCmp.ScalarProperty, leftJsonParam.Value));
             
             // Value converter handling for Equal/NotEqual
-            if (leftNode is SqlColumnNode leftCol && leftCol.ConvertedInTree && rightNode is SqlParameterNode rightParam && rightParam.Value is not null
+            if (leftTerminal is SqlColumnNode leftCol && leftCol.ConvertedInTree && rightNode is SqlParameterNode rightParam && rightParam.Value is not null
                 && leftCol.Property.ClrType.IsInstanceOfType(rightParam.Value))
             {
                 rightNode = new SqlParameterNode(ModelBinder.ConvertToProvider(leftCol.Property, rightParam.Value));
             }
-            else if (rightNode is SqlColumnNode rightCol && rightCol.ConvertedInTree && leftNode is SqlParameterNode leftParam && leftParam.Value is not null
+            else if (rightTerminal is SqlColumnNode rightCol && rightCol.ConvertedInTree && leftNode is SqlParameterNode leftParam && leftParam.Value is not null
                      && rightCol.Property.ClrType.IsInstanceOfType(leftParam.Value))
             {
                 leftNode = new SqlParameterNode(ModelBinder.ConvertToProvider(rightCol.Property, leftParam.Value));
             }
             // Also handle non-ConvertedInTree converters like predicate does
-            else if (leftNode is SqlColumnNode lc2 && !lc2.ConvertedInTree && rightNode is SqlParameterNode rp2 && rp2.Value is not null)
+            else if (leftTerminal is SqlColumnNode lc2 && !lc2.ConvertedInTree && rightNode is SqlParameterNode rp2 && rp2.Value is not null)
             {
                 rightNode = new SqlParameterNode(ModelBinder.ConvertToProvider(lc2.Property, rp2.Value));
             }
-            else if (rightNode is SqlColumnNode rc2 && !rc2.ConvertedInTree && leftNode is SqlParameterNode lp2 && lp2.Value is not null)
+            else if (rightTerminal is SqlColumnNode rc2 && !rc2.ConvertedInTree && leftNode is SqlParameterNode lp2 && lp2.Value is not null)
             {
                 leftNode = new SqlParameterNode(ModelBinder.ConvertToProvider(rc2.Property, lp2.Value));
             }
@@ -291,13 +535,20 @@ internal static class SetExpressionTranslator
                 rightNode = AsBooleanPredicate(rightNode);
             }
 
-            // For comparisons, handle converters (same as Equal)
+            // For comparisons, handle converters (same as Equal, through the
+            // navigation terminal when the operand is a navigation read)
             if (op is SqlBinaryOperator.LessThan or SqlBinaryOperator.LessThanOrEqual or SqlBinaryOperator.GreaterThan or SqlBinaryOperator.GreaterThanOrEqual)
             {
-                if (leftNode is SqlColumnNode lcc && !lcc.ConvertedInTree && rightNode is SqlParameterNode rpm && rpm.Value is not null)
+                var leftTerminal = UnwrapNavigation(leftNode);
+                var rightTerminal = UnwrapNavigation(rightNode);
+                if (leftTerminal is SqlColumnNode lcc && !lcc.ConvertedInTree && rightNode is SqlParameterNode rpm && rpm.Value is not null)
                     rightNode = new SqlParameterNode(ModelBinder.ConvertToProvider(lcc.Property, rpm.Value));
-                else if (rightNode is SqlColumnNode rcc && !rcc.ConvertedInTree && leftNode is SqlParameterNode lpm && lpm.Value is not null)
+                else if (rightTerminal is SqlColumnNode rcc && !rcc.ConvertedInTree && leftNode is SqlParameterNode lpm && lpm.Value is not null)
                     leftNode = new SqlParameterNode(ModelBinder.ConvertToProvider(rcc.Property, lpm.Value));
+                else if (leftTerminal is SqlJsonValueNode jsonLRel && rightNode is SqlParameterNode rpmJson && rpmJson.Value is not null)
+                    rightNode = new SqlParameterNode(ModelBinder.ConvertJsonComparisonParameter(jsonLRel.ScalarProperty, rpmJson.Value));
+                else if (rightTerminal is SqlJsonValueNode jsonRRel && leftNode is SqlParameterNode lpmJson && lpmJson.Value is not null)
+                    leftNode = new SqlParameterNode(ModelBinder.ConvertJsonComparisonParameter(jsonRRel.ScalarProperty, lpmJson.Value));
             }
 
             // Value-converter for arithmetic (existing logic)
@@ -374,10 +625,19 @@ internal static class SetExpressionTranslator
     }
 
     private static IProperty ResolveProperty(MemberExpression member, IEntityType entityType)
-        => entityType.FindProperty(member.Member)
-           ?? entityType.FindProperty(member.Member.Name)
-           ?? throw new InvalidOperationException(
-               $"Property '{entityType.DisplayName()}.{member.Member.Name}' is not part of the EF model and cannot be used in bulk operations.");
+    {
+        var resolution = EntityMemberResolver.Resolve(entityType, member.Member);
+        if (resolution.Kind == MemberResolutionKind.CollectionNavigation)
+        {
+            throw new NotSupportedException(
+                $"'{entityType.DisplayName()}.{member.Member.Name}' is a collection navigation and cannot be read in computed SET expressions.");
+        }
+
+        return resolution.Kind == MemberResolutionKind.ScalarColumn
+            ? resolution.ScalarProperty!
+            : throw new InvalidOperationException(
+                $"Property '{entityType.DisplayName()}.{member.Member.Name}' is not part of the EF model and cannot be used in bulk operations.");
+    }
 
     private static object? Evaluate(Expression expression)
         => ExpressionEvaluatorCache.Evaluate(expression);

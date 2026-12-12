@@ -1,4 +1,5 @@
 using System.Text;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
 
 namespace NSLabs.EFCore.Extensions.Internal;
@@ -84,6 +85,7 @@ internal static class NpgsqlSqlGenerator
     private static SqlChunkPlan BuildStatementChunk(BoundOperation operation)
     {
         var emitter = new ParameterEmitter(CountParameters(operation) + 2);
+        emitter.BeginOperation();
         var sb = StringBuilderCache.Acquire(180);
         try
         {
@@ -110,6 +112,7 @@ internal static class NpgsqlSqlGenerator
         // Estimate params: perRow*rowCount + fixed
         var estimated = spec.InsertColumns.Count * rowCount + 4;
         var emitter = new ParameterEmitter(estimated);
+        emitter.BeginOperation();
         var sb = StringBuilderCache.Acquire(256 + rowCount * 32);
         try
         {
@@ -146,28 +149,16 @@ internal static class NpgsqlSqlGenerator
     {
         var table = QuoteTable(operation.EntityType);
 
+        // Plain UPDATE/DELETE correlate navigation subqueries to the (unaliased) target table.
+        emitter.OuterTable = table;
+
         switch (operation.Kind)
         {
             case BulkOperationKind.Update:
                 if (operation.Assignments.Count == 0)
                     throw new InvalidOperationException($"Update operation #{operation.GlobalIndex} has no assignments.");
                 sql.Append("UPDATE ").Append(table).Append(" SET ");
-                for (var i = 0; i < operation.Assignments.Count; i++)
-                {
-                    if (i > 0) sql.Append(", ");
-                    var assignment = operation.Assignments[i];
-                    sql.Append(Quote(ModelBinder.GetColumnName(assignment.Property, operation.EntityType)))
-                       .Append(" = ");
-
-                    if (assignment.ValueExpression is not null)
-                    {
-                        emitter.Emit(sql, assignment.ValueExpression, operation.EntityType);
-                    }
-                    else
-                    {
-                        emitter.EmitValue(sql, assignment.Value);
-                    }
-                }
+                EmitAssignments(emitter, sql, operation.Assignments, operation.EntityType, alias: null);
                 break;
 
             case BulkOperationKind.Delete:
@@ -226,26 +217,16 @@ internal static class NpgsqlSqlGenerator
 
         sql.Append("UPDATE SET ");
 
+        // The target table is unaliased, so the matched-update path qualifies target
+        // references (computed RHS, guards, JSON containers, nav subquery outer refs) with
+        // the quoted (schema-stripped) table name; exactly what the pre-Task-8
+        // EmitQualified branch produced ("Table"."Col"), so goldens stay byte-identical.
+        var targetAlias = ShortTableName(entityType);
+        emitter.OuterTable = table;
+
         if (operation.Assignments.Count > 0)
         {
-            for (var i = 0; i < operation.Assignments.Count; i++)
-            {
-                if (i > 0) sql.Append(", ");
-                var assignment = operation.Assignments[i];
-                // LHS is always the bare column name: PG syntax is SET column_name = ...
-                sql.Append(Quote(ModelBinder.GetColumnName(assignment.Property, entityType)))
-                   .Append(" = ");
-
-                if (assignment.ValueExpression is not null)
-                {
-                    // Computed RHS references the target row -> qualify as "Table"."Col"
-                    emitter.EmitQualified(sql, assignment.ValueExpression, entityType);
-                }
-                else
-                {
-                    emitter.EmitValue(sql, assignment.Value);
-                }
-            }
+            EmitAssignments(emitter, sql, operation.Assignments, entityType, alias: targetAlias);
         }
         else
         {
@@ -261,7 +242,154 @@ internal static class NpgsqlSqlGenerator
         {
             // PG DO UPDATE WHERE must qualify target columns as "Table"."Col" (never bare).
             sql.Append(" WHERE ");
-            emitter.EmitQualified(sql, guard, entityType);
+            emitter.Emit(sql, guard, entityType, targetAlias);
+        }
+    }
+
+    // Tier 3 JSON writes (Task 8): per-path assignments on one container fold into a single
+    // nested jsonb_set chain at the FIRST path-Set's position, in user call order (inner =
+    // first Set): jsonb_set(jsonb_set("Contact", '{City}', COALESCE(to_jsonb(@p0), 'null'::jsonb)), ...)
+    // The nesting semantics match the SQL Server JSON_MODIFY and SQLite json_set tiers.
+    // Patch values wrap in COALESCE(to_jsonb(...), 'null'::jsonb): jsonb_set's third
+    // argument must be jsonb and the raw value is a bare CLR scalar; to_jsonb('Austin')
+    // is "Austin", while 'Austin'::jsonb errors ('Austin' is not valid JSON). jsonb_set
+    // is STRICT and to_jsonb(SQL NULL) is SQL NULL, so a null patch value stores a JSON
+    // null at the path instead of NULLing the whole document: the COALESCE covers values
+    // that are null at runtime, and a value already known null at emission emits the
+    // 'null'::jsonb literal with no parameter (an untyped NULL parameter cannot drive
+    // to_jsonb(anyelement)). That matches SQLite's json_set (SQL Server's JSON_MODIFY
+    // removes the member). Whole-container writes carry the bind-time serialized
+    // document string, cast ::jsonb because the column is jsonb. Emission consumes one
+    // parameter per path value except a known-null patch (above); the planner counts
+    // each path assignment as 1 regardless, a conservative over-count there.
+    private static void EmitAssignments(
+        ParameterEmitter emitter,
+        StringBuilder sql,
+        IReadOnlyList<BoundAssignment> assignments,
+        IEntityType entityType,
+        string? alias)
+    {
+        var emittedAny = false;
+        HashSet<string>? foldedContainers = null;
+
+        for (var i = 0; i < assignments.Count; i++)
+        {
+            var assignment = assignments[i];
+            if (assignment.JsonPatchPath is not null)
+            {
+                foldedContainers ??= new HashSet<string>(StringComparer.Ordinal);
+                if (!foldedContainers.Add(assignment.ContainerColumnName!))
+                {
+                    // This container was already folded at its first path-Set's position.
+                    continue;
+                }
+            }
+
+            if (emittedAny)
+            {
+                sql.Append(", ");
+            }
+
+            emittedAny = true;
+
+            if (assignment.JsonPatchPath is not null)
+            {
+                // The folded patch chain is the NEW VALUE of the container column,
+                // positioned here at the first path-Set's place in the SET list.
+                sql.Append(Quote(assignment.ContainerColumnName!)).Append(" = ");
+                EmitJsonPatchChain(emitter, sql, assignments, assignment.ContainerColumnName!, entityType, alias);
+                continue;
+            }
+
+            // Whole-container writes address the container column by name; there is no IProperty.
+            if (assignment.ContainerColumnName is not null)
+            {
+                sql.Append(Quote(assignment.ContainerColumnName)).Append(" = ");
+                // The pre-serialized document parameter is text; the column is jsonb.
+                emitter.EmitValue(sql, assignment.Value);
+                sql.Append("::jsonb");
+                continue;
+            }
+
+            sql.Append(Quote(ModelBinder.GetColumnName(assignment.Property!, entityType)))
+               .Append(" = ");
+
+            if (assignment.ValueExpression is not null)
+            {
+                emitter.Emit(sql, assignment.ValueExpression, entityType, alias);
+            }
+            else
+            {
+                emitter.EmitValue(sql, assignment.Value);
+            }
+        }
+    }
+
+    private static void EmitJsonPatchChain(
+        ParameterEmitter emitter,
+        StringBuilder sql,
+        IReadOnlyList<BoundAssignment> assignments,
+        string containerColumnName,
+        IEntityType entityType,
+        string? alias)
+    {
+        var patchCount = 0;
+        for (var i = 0; i < assignments.Count; i++)
+        {
+            if (assignments[i].JsonPatchPath is not null && assignments[i].ContainerColumnName == containerColumnName)
+            {
+                patchCount++;
+            }
+        }
+
+        // One jsonb_set wrapper per patch; the (alias-qualified) container column is the
+        // innermost expression, so the FIRST Set lands innermost; cross-provider contract.
+        for (var i = 0; i < patchCount; i++)
+        {
+            sql.Append("jsonb_set(");
+        }
+
+        ParameterEmitter.AppendAlias(sql, alias);
+        sql.Append(Quote(containerColumnName));
+
+        for (var i = 0; i < assignments.Count; i++)
+        {
+            var assignment = assignments[i];
+            if (assignment.JsonPatchPath is null || assignment.ContainerColumnName != containerColumnName)
+            {
+                continue;
+            }
+
+            sql.Append(", '");
+            AppendJsonPathArray(sql, assignment.JsonPatchPath);
+
+            // A patch value already known to be SQL NULL at emission (a constant null, or
+            // a computed expression that is a direct null parameter) emits the JSON-null
+            // literal and no parameter: an untyped NULL parameter cannot drive
+            // to_jsonb(anyelement) (PG 42804), and a typed SQL NULL would NULL the whole
+            // document through the STRICT jsonb_set. Values only null at runtime keep the
+            // COALESCE(to_jsonb(...), 'null'::jsonb) form below.
+            var isKnownNullPatch = assignment.ValueExpression is null
+                ? assignment.Value is null
+                : assignment.ValueExpression is SqlParameterNode { Value: null };
+            if (isKnownNullPatch)
+            {
+                sql.Append("', 'null'::jsonb)");
+                continue;
+            }
+
+            sql.Append("', COALESCE(to_jsonb(");
+            if (assignment.ValueExpression is not null)
+            {
+                emitter.Emit(sql, assignment.ValueExpression, entityType, alias);
+            }
+            else
+            {
+                emitter.EmitValue(sql, assignment.Value);
+            }
+
+            // Close to_jsonb(, COALESCE( and this nested jsonb_set( wrapper.
+            sql.Append("), 'null'::jsonb))");
         }
     }
 
@@ -318,7 +446,14 @@ internal static class NpgsqlSqlGenerator
                 ? LargeListHelper.NonNullCount(inNode.Values)
                 : 1,
         SqlIsEmptyNode => 0,
-        _ => 0
+        // Same recursion semantics as the other providers' counting walks: navigation
+        // subqueries contribute whatever their inner expression costs (0 today).
+        SqlNavigationNode navigation => CountParameterNodes(navigation.Inner),
+        SqlJsonValueNode => 0,
+        // Contract (fix round 1): every node type reachable from SET-RHS translation must
+        // be enumerated above with the same recursion semantics as LargeListHelper.SlowCountNode,
+        // so planning and emission can never silently agree to disagree.
+        _ => throw new NotSupportedException($"Node '{node.GetType().Name}' is not handled by CountParameterNodes.")
     };
 
     private static int CountMethodArgs(SqlMethodCallNode method)
@@ -350,14 +485,48 @@ internal static class NpgsqlSqlGenerator
         return sb.ToString();
     }
 
-    internal static string QualifiedColumn(IProperty property, IEntityType entityType)
+    // Short (schema-stripped) table name: the alias used by the upsert matched-update path
+    // so target references qualify as "Table"."Col" (valid there: the INSERT target is
+    // unaliased, so the table name refers to the matched row).
+    internal static string ShortTableName(IEntityType entityType)
     {
-        // "Table"."Col" using the short (unqualified) table name so that
-        // schema-qualified mappings still emit valid PG ("Items"."Col", not "public.Items"."Col").
         var raw = ModelBinder.GetTableName(entityType);
         var dot = raw.LastIndexOf('.');
-        var shortTable = dot >= 0 ? raw.Substring(dot + 1) : raw;
-        return Quote(shortTable) + "." + Quote(ModelBinder.GetColumnName(property, entityType));
+        return dot >= 0 ? raw.Substring(dot + 1) : raw;
+    }
+
+    // the JSON path into the text[] array literal jsonb_set wants: "$.City" -> '{City}', "$.A.B" -> '{A,B}'.
+    // EF JSON-property names are identifiers, so segments are emitted bare; anything that
+    // could break the array literal fails loudly instead of silently.
+    private static void AppendJsonPathArray(StringBuilder sql, string jsonPath)
+    {
+        if (jsonPath.Length == 0 || jsonPath[0] != '$')
+        {
+            throw new NotSupportedException($"JSON path '{jsonPath}' is not a rooted EF JSON path.");
+        }
+
+        var segments = jsonPath.Split('.', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Length == 0)
+        {
+            throw new NotSupportedException($"JSON path '{jsonPath}' has no segments.");
+        }
+
+        sql.Append('{');
+        for (var i = 1; i < segments.Length; i++)
+        {
+            if (i > 1) sql.Append(',');
+            var segment = segments[i];
+            if (segment.Length == 0 || segment.IndexOf('\'') >= 0 || segment.IndexOf(',') >= 0 ||
+                segment.IndexOf('"') >= 0 || segment.IndexOf('{') >= 0 || segment.IndexOf('}') >= 0)
+            {
+                throw new NotSupportedException(
+                    $"JSON path segment '{segment}' contains characters that are not valid in a PostgreSQL jsonb_set path array literal.");
+            }
+
+            sql.Append(segment);
+        }
+
+        sql.Append('}');
     }
 
     private sealed class ParameterEmitter
@@ -366,28 +535,47 @@ internal static class NpgsqlSqlGenerator
         public IReadOnlyList<SqlParam> Parameters => _parameters;
         private int Counter { get; set; }
 
+        // Quoted outer qualifier ("Items") for the outermost reference-navigation
+        // subquery of the statement currently being emitted. Set per statement
+        // (EmitStatement / EmitInsertOnConflict); an ambient alias (the upsert's
+        // "Table") still wins because the matched-update columns must qualify as
+        // "Table"."Col" per the DO UPDATE convention.
+        public string OuterTable
+        {
+            get => _outerTable;
+            set => _outerTable = value;
+        }
+
+        private string _outerTable = "";
+
+        // Reference-navigation subquery counter: reset per statement so the n{k} aliases
+        // are deterministic (n0, n1, ... in emission order, depth-first).
+        private int _navCounter;
+
         public ParameterEmitter(int capacity = 8) => _parameters = new List<SqlParam>(capacity);
 
-        // P4: direct emission — every branch appends into the chunk's StringBuilder instead of
+        public void BeginOperation() => _navCounter = 0;
+
+        // P4: direct emission; every branch appends into the chunk's StringBuilder instead of
         // building an intermediate expression string. Emission order is unchanged, so parameter
         // numbering (@p0, @p1, ...) and generated SQL stay byte-identical.
-        public void Emit(StringBuilder sql, SqlNode node, IEntityType entityType)
-            => EmitInner(sql, node, entityType, qualifyTarget: false);
-
-        public void EmitQualified(StringBuilder sql, SqlNode node, IEntityType entityType)
-            => EmitInner(sql, node, entityType, qualifyTarget: true);
-
-        private void EmitInner(StringBuilder sql, SqlNode node, IEntityType entityType, bool qualifyTarget)
+        // `alias` (when set) is the quoted-table qualifier for target-row references in the
+        // upsert matched-update path; "Table"."Col", byte-identical to the old
+        // EmitQualified/QualifiedColumn emission, and the subquery alias ("n0") inside
+        // navigation subqueries.
+        public void Emit(StringBuilder sql, SqlNode node, IEntityType entityType, string? alias = null)
         {
             switch (node)
             {
                 case SqlColumnNode column:
-                    AppendColumn(sql, column.Property, entityType, qualifyTarget);
+                    AppendAlias(sql, alias);
+                    sql.Append(Quote(ModelBinder.GetColumnName(column.Property, entityType)));
                     break;
 
                 // PG boolean: = TRUE (never = 1)
                 case SqlBooleanNode boolean:
-                    AppendColumn(sql, boolean.Property, entityType, qualifyTarget);
+                    AppendAlias(sql, alias);
+                    sql.Append(Quote(ModelBinder.GetColumnName(boolean.Property, entityType)));
                     sql.Append(" = TRUE");
                     break;
 
@@ -395,73 +583,232 @@ internal static class NpgsqlSqlGenerator
                     EmitValue(sql, parameter.Value);
                     break;
 
+                case SqlNullCheckNode { JsonValue: { } jsonNull } nullCheck:
+                    // IS [NOT] NULL over a JSON read: the null test applies to the read
+                    // expression, not to a column (->> over a NULL container is NULL).
+                    EmitJsonScalar(sql, jsonNull, alias);
+                    sql.Append(nullCheck.IsNotNull ? " IS NOT NULL" : " IS NULL");
+                    break;
+                case SqlNullCheckNode { Navigation: { } navNull } nullCheck:
+                    // IS [NOT] NULL over the navigation subquery: the null test applies
+                    // to the subquery result (NULL when no related row matches).
+                    EmitNavigation(sql, navNull, entityType, alias);
+                    sql.Append(nullCheck.IsNotNull ? " IS NOT NULL" : " IS NULL");
+                    break;
+
                 case SqlNullCheckNode nullCheck:
-                    AppendColumn(sql, nullCheck.Property, entityType, qualifyTarget);
+                    AppendAlias(sql, alias);
+                    sql.Append(Quote(ModelBinder.GetColumnName(nullCheck.Property, entityType)));
                     sql.Append(nullCheck.IsNotNull ? " IS NOT NULL" : " IS NULL");
                     break;
 
                 case SqlNotNode not:
-                    EmitNot(sql, not, entityType, qualifyTarget);
+                    EmitNot(sql, not, entityType, alias);
                     break;
 
                 case SqlUnaryNode unary:
-                    EmitUnary(sql, unary, entityType, qualifyTarget);
+                    EmitUnary(sql, unary, entityType, alias);
                     break;
 
                 case SqlConditionalNode cond:
                     sql.Append("CASE WHEN ");
-                    EmitInner(sql, cond.Test, entityType, qualifyTarget);
+                    Emit(sql, cond.Test, entityType, alias);
                     sql.Append(" THEN ");
-                    EmitInner(sql, cond.IfTrue, entityType, qualifyTarget);
+                    Emit(sql, cond.IfTrue, entityType, alias);
                     sql.Append(" ELSE ");
-                    EmitInner(sql, cond.IfFalse, entityType, qualifyTarget);
+                    Emit(sql, cond.IfFalse, entityType, alias);
                     sql.Append(" END");
                     break;
 
                 case SqlCoalesceNode co:
                     sql.Append("COALESCE(");
-                    EmitInner(sql, co.Left, entityType, qualifyTarget);
+                    Emit(sql, co.Left, entityType, alias);
                     sql.Append(", ");
-                    EmitInner(sql, co.Right, entityType, qualifyTarget);
+                    Emit(sql, co.Right, entityType, alias);
                     sql.Append(')');
                     break;
 
                 case SqlMethodCallNode method:
-                    EmitMethod(sql, method, entityType, qualifyTarget);
+                    EmitMethod(sql, method, entityType, alias);
                     break;
 
                 case SqlLikeNode like:
-                    EmitLike(sql, like, entityType, qualifyTarget);
+                    EmitLike(sql, like, entityType, alias);
                     break;
 
                 case SqlInNode inNode:
-                    EmitIn(sql, inNode, entityType, qualifyTarget);
+                    EmitIn(sql, inNode, entityType, alias);
                     break;
 
                 case SqlIsEmptyNode empty:
-                    EmitIsEmpty(sql, empty, entityType, qualifyTarget);
+                    EmitIsEmpty(sql, empty, entityType, alias);
+                    break;
+
+                case SqlNavigationNode navigation:
+                    EmitNavigation(sql, navigation, entityType, alias);
+                    break;
+
+                case SqlJsonValueNode json:
+                    EmitJsonScalar(sql, json, alias);
                     break;
 
                 case SqlBinaryNode { Operator: SqlBinaryOperator.And or SqlBinaryOperator.Or } logical:
                     sql.Append('(');
-                    EmitInner(sql, logical.Left, entityType, qualifyTarget);
+                    Emit(sql, logical.Left, entityType, alias);
                     sql.Append(logical.Operator == SqlBinaryOperator.And ? " AND " : " OR ");
-                    EmitInner(sql, logical.Right, entityType, qualifyTarget);
+                    Emit(sql, logical.Right, entityType, alias);
                     sql.Append(')');
                     break;
 
                 case SqlBinaryNode arithmetic when IsArithmetic(arithmetic.Operator):
-                    EmitArithmetic(sql, arithmetic, entityType, qualifyTarget);
+                    EmitArithmetic(sql, arithmetic, entityType, alias);
                     break;
 
                 case SqlBinaryNode comparison:
-                    EmitInner(sql, comparison.Left, entityType, qualifyTarget);
+                    Emit(sql, comparison.Left, entityType, alias);
                     sql.Append(' ').Append(RenderComparison(comparison.Operator)).Append(' ');
-                    EmitInner(sql, comparison.Right, entityType, qualifyTarget);
+                    Emit(sql, comparison.Right, entityType, alias);
                     break;
 
                 default:
                     throw new NotSupportedException($"Cannot emit node '{node.GetType().Name}'.");
+            }
+        }
+
+        // (SELECT "n{k}"."inner" FROM "related" AS "n{k}" WHERE "inner join col" = "outer join col" AND ...)
+        // ANSI correlated scalar subquery, mirroring the SQL Server/Sqlite tiers with
+        // PostgreSQL quoting. The inner expression is emitted against the related entity
+        // with the subquery alias, so terminal scalars come out alias-qualified
+        // ("n0"."Amount") and a nested navigation (multi-hop) recurses with the enclosing
+        // subquery alias as its outer qualifier. The outermost qualifier is the ambient
+        // alias (the upsert's "Table") or the plain UPDATE's quoted target table.
+        // Multi-column joins are AND-joined in FK property order.
+        private void EmitNavigation(StringBuilder sql, SqlNavigationNode node, IEntityType entityType, string? alias)
+        {
+            var navigationAlias = "n" + _navCounter++;
+            var related = node.RelatedEntityType;
+            var foreignKey = node.Navigation.ForeignKey;
+
+            // Join sides: when the FK is declared on the departure (outer) side, the inner
+            // columns are the principal key properties; otherwise the inner columns are the
+            // FK properties (declared on the related table).
+            IReadOnlyList<IProperty> innerProperties;
+            IReadOnlyList<IProperty> outerProperties;
+            if (node.ForeignKeyOnOuter)
+            {
+                innerProperties = foreignKey.PrincipalKey.Properties;
+                outerProperties = foreignKey.Properties;
+            }
+            else
+            {
+                innerProperties = foreignKey.Properties;
+                outerProperties = foreignKey.PrincipalKey.Properties;
+            }
+
+            sql.Append("(SELECT ");
+            Emit(sql, node.Inner, related, navigationAlias);
+            sql.Append(" FROM ")
+                .Append(QuoteTable(related))
+                .Append(" AS ")
+                .Append(Quote(navigationAlias))
+                .Append(" WHERE ");
+
+            var outerQualifier = alias is not null ? Quote(alias) : _outerTable;
+            for (var i = 0; i < innerProperties.Count; i++)
+            {
+                if (i > 0)
+                {
+                    sql.Append(" AND ");
+                }
+
+                sql.Append(Quote(navigationAlias)).Append('.')
+                    .Append(Quote(ModelBinder.GetColumnName(innerProperties[i], related)))
+                    .Append(" = ")
+                    .Append(outerQualifier)
+                    .Append('.')
+                    .Append(Quote(ModelBinder.GetColumnName(outerProperties[i], entityType)));
+            }
+
+            sql.Append(')');
+        }
+
+        // Text-extraction read for a JSON-mapped member, e.g. "Contact"->>'City'
+        // (multi-segment paths chain -> then a final ->> for the leaf). Typed (non-string)
+        // terminals ARE cast: ->> returns text and PG has no implicit text/integer
+        // comparison operator, so a typed read is CAST("Contact"->>'ZipCode' AS integer) -
+        // mirroring npgsql/efcore.pg's own typed extraction (efcore.pg#3784) and the SQL
+        // Server tier's CAST(JSON_VALUE(...) AS {type}) shape. The container column is
+        // never wrapped: ->> over a NULL container is NULL, so no COALESCE is injected
+        // (the user composes one via ?? if they want it).
+        private static void EmitJsonScalar(StringBuilder sql, SqlJsonValueNode node, string? alias)
+        {
+            var castType = node.ScalarProperty.ClrType == typeof(string)
+                ? null
+                : node.ScalarProperty.GetColumnType();
+
+            if (castType is not null)
+            {
+                sql.Append("CAST(");
+            }
+
+            AppendAlias(sql, alias);
+            sql.Append(Quote(node.ContainerColumnName));
+            AppendJsonKeyAccess(sql, node.JsonPath, lastIsTextExtraction: true);
+
+            if (castType is not null)
+            {
+                sql.Append(" AS ").Append(castType).Append(')');
+            }
+        }
+
+        // "$.A.B" -> ->'A'->>'B' (leaf via ->>); "$.City" -> ->>'City'. Keys are single-quoted
+        // string literals with ' doubled. Accessed by the enclosing class (same declaration
+        // space) for the JSON read/patch emitters.
+        internal static void AppendJsonKeyAccess(StringBuilder sql, string jsonPath, bool lastIsTextExtraction)
+        {
+            var segments = jsonPath.Split('.', StringSplitOptions.RemoveEmptyEntries);
+            if (segments.Length == 0 || segments[0] != "$")
+            {
+                throw new NotSupportedException($"JSON path '{jsonPath}' is not a rooted EF JSON path.");
+            }
+
+            for (var i = 1; i < segments.Length; i++)
+            {
+                sql.Append(i == segments.Length - 1 && lastIsTextExtraction ? "->>" : "->");
+                AppendJsonKeyLiteral(sql, segments[i]);
+            }
+
+            if (segments.Length == 1)
+            {
+                throw new NotSupportedException($"JSON path '{jsonPath}' has no segments.");
+            }
+        }
+
+        private static void AppendJsonKeyLiteral(StringBuilder sql, string segment)
+        {
+            sql.Append('\'');
+            for (var i = 0; i < segment.Length; i++)
+            {
+                var c = segment[i];
+                if (c == '\'')
+                {
+                    sql.Append("''");
+                }
+                else
+                {
+                    sql.Append(c);
+                }
+            }
+
+            sql.Append('\'');
+        }
+
+        // Accessed by the enclosing class's JSON patch emitters (same declaration space).
+        internal static void AppendAlias(StringBuilder sql, string? alias)
+        {
+            if (alias is not null)
+            {
+                sql.Append(Quote(alias)).Append('.');
             }
         }
 
@@ -472,18 +819,6 @@ internal static class NpgsqlSqlGenerator
             var name = $"@p{Counter++}";
             _parameters.Add(new SqlParam(name, value));
             sql.Append(name);
-        }
-
-        private static void AppendColumn(StringBuilder sql, IProperty property, IEntityType entityType, bool qualifyTarget)
-        {
-            if (qualifyTarget)
-            {
-                sql.Append(QualifiedColumn(property, entityType));
-            }
-            else
-            {
-                sql.Append(Quote(ModelBinder.GetColumnName(property, entityType)));
-            }
         }
 
         private static bool IsArithmetic(SqlBinaryOperator op) => op is SqlBinaryOperator.Add or SqlBinaryOperator.Subtract or SqlBinaryOperator.Multiply or SqlBinaryOperator.Divide or SqlBinaryOperator.Modulo;
@@ -509,13 +844,13 @@ internal static class NpgsqlSqlGenerator
             _ => throw new NotSupportedException($"Operator '{op}' is not an arithmetic operator.")
         };
 
-        private void EmitArithmetic(StringBuilder sql, SqlBinaryNode node, IEntityType entityType, bool qualifyTarget)
+        private void EmitArithmetic(StringBuilder sql, SqlBinaryNode node, IEntityType entityType, string? alias)
         {
             // String concat uses || in PostgreSQL
             var stringConcat = node.Operator == SqlBinaryOperator.Add && IsStringConcat(node);
 
             sql.Append('(');
-            EmitInner(sql, node.Left, entityType, qualifyTarget);
+            Emit(sql, node.Left, entityType, alias);
             if (stringConcat)
             {
                 sql.Append(" || ");
@@ -525,7 +860,7 @@ internal static class NpgsqlSqlGenerator
                 sql.Append(' ').Append(RenderArithmetic(node.Operator)).Append(' ');
             }
 
-            EmitInner(sql, node.Right, entityType, qualifyTarget);
+            Emit(sql, node.Right, entityType, alias);
             sql.Append(')');
         }
 
@@ -540,13 +875,13 @@ internal static class NpgsqlSqlGenerator
             return false;
         }
 
-        private void EmitUnary(StringBuilder sql, SqlUnaryNode unary, IEntityType entityType, bool qualifyTarget)
+        private void EmitUnary(StringBuilder sql, SqlUnaryNode unary, IEntityType entityType, string? alias)
         {
             switch (unary.Operator)
             {
                 case SqlUnaryOperator.Negate:
                     sql.Append('-');
-                    EmitInner(sql, unary.Inner, entityType, qualifyTarget);
+                    Emit(sql, unary.Inner, entityType, alias);
                     break;
 
                 default:
@@ -555,88 +890,88 @@ internal static class NpgsqlSqlGenerator
         }
 
         // Emits the argument at a fixed position (extra arguments are ignored, a missing one
-        // throws the same index exception the string-returning emitter threw) — matches the
+        // throws the same index exception the string-returning emitter threw); matches the
         // pre-P4 fixed-arity emission exactly.
-        private void EmitArg(StringBuilder sql, SqlMethodCallNode method, int index, IEntityType entityType, bool qualifyTarget)
-            => EmitInner(sql, method.Args[index], entityType, qualifyTarget);
+        private void EmitArg(StringBuilder sql, SqlMethodCallNode method, int index, IEntityType entityType, string? alias)
+            => Emit(sql, method.Args[index], entityType, alias);
 
-        // Emits every argument joined with ", " — for arities already pinned by a `when` guard.
-        private void EmitArgs(StringBuilder sql, SqlMethodCallNode method, IEntityType entityType, bool qualifyTarget)
+        // Emits every argument joined with ", "; for arities already pinned by a `when` guard.
+        private void EmitArgs(StringBuilder sql, SqlMethodCallNode method, IEntityType entityType, string? alias)
         {
             for (var i = 0; i < method.Args.Count; i++)
             {
                 if (i > 0) sql.Append(", ");
-                EmitInner(sql, method.Args[i], entityType, qualifyTarget);
+                Emit(sql, method.Args[i], entityType, alias);
             }
         }
 
-        private void EmitMethod(StringBuilder sql, SqlMethodCallNode method, IEntityType entityType, bool qualifyTarget)
+        private void EmitMethod(StringBuilder sql, SqlMethodCallNode method, IEntityType entityType, string? alias)
         {
             switch (method.Method)
             {
                 case "UPPER":
                     sql.Append("UPPER(");
-                    EmitArg(sql, method, 0, entityType, qualifyTarget);
+                    EmitArg(sql, method, 0, entityType, alias);
                     sql.Append(')');
                     break;
 
                 case "LOWER":
                     sql.Append("LOWER(");
-                    EmitArg(sql, method, 0, entityType, qualifyTarget);
+                    EmitArg(sql, method, 0, entityType, alias);
                     sql.Append(')');
                     break;
 
                 case "TRIM":
                     sql.Append("TRIM(");
-                    EmitArg(sql, method, 0, entityType, qualifyTarget);
+                    EmitArg(sql, method, 0, entityType, alias);
                     sql.Append(')');
                     break;
 
                 case "LTRIM":
                     sql.Append("LTRIM(");
-                    EmitArg(sql, method, 0, entityType, qualifyTarget);
+                    EmitArg(sql, method, 0, entityType, alias);
                     sql.Append(')');
                     break;
 
                 case "RTRIM":
                     sql.Append("RTRIM(");
-                    EmitArg(sql, method, 0, entityType, qualifyTarget);
+                    EmitArg(sql, method, 0, entityType, alias);
                     sql.Append(')');
                     break;
 
                 case "LEN":
                     sql.Append("CHAR_LENGTH(");
-                    EmitArg(sql, method, 0, entityType, qualifyTarget);
+                    EmitArg(sql, method, 0, entityType, alias);
                     sql.Append(')');
                     break;
 
                 case "SUBSTRING" when method.Args.Count == 3:
                     // PostgreSQL: SUBSTRING(x FROM s FOR n)
                     sql.Append("SUBSTRING(");
-                    EmitInner(sql, method.Args[0], entityType, qualifyTarget);
+                    Emit(sql, method.Args[0], entityType, alias);
                     sql.Append(" FROM ");
-                    EmitInner(sql, method.Args[1], entityType, qualifyTarget);
+                    Emit(sql, method.Args[1], entityType, alias);
                     sql.Append(" FOR ");
-                    EmitInner(sql, method.Args[2], entityType, qualifyTarget);
+                    Emit(sql, method.Args[2], entityType, alias);
                     sql.Append(')');
                     break;
 
                 case "SUBSTRING":
                     // PostgreSQL: SUBSTRING(x FROM s)
                     sql.Append("SUBSTRING(");
-                    EmitInner(sql, method.Args[0], entityType, qualifyTarget);
+                    Emit(sql, method.Args[0], entityType, alias);
                     sql.Append(" FROM ");
-                    EmitInner(sql, method.Args[1], entityType, qualifyTarget);
+                    Emit(sql, method.Args[1], entityType, alias);
                     sql.Append(')');
                     break;
 
                 case "REPLACE":
                     sql.Append("REPLACE(");
-                    EmitArg(sql, method, 0, entityType, qualifyTarget);
+                    EmitArg(sql, method, 0, entityType, alias);
                     sql.Append(", ");
-                    EmitArg(sql, method, 1, entityType, qualifyTarget);
+                    EmitArg(sql, method, 1, entityType, alias);
                     sql.Append(", ");
-                    EmitArg(sql, method, 2, entityType, qualifyTarget);
+                    EmitArg(sql, method, 2, entityType, alias);
                     sql.Append(')');
                     break;
 
@@ -650,7 +985,7 @@ internal static class NpgsqlSqlGenerator
 
                     if (method.Args.Count == 1)
                     {
-                        EmitInner(sql, method.Args[0], entityType, qualifyTarget);
+                        Emit(sql, method.Args[0], entityType, alias);
                         break;
                     }
 
@@ -658,7 +993,7 @@ internal static class NpgsqlSqlGenerator
                     for (var i = 0; i < method.Args.Count; i++)
                     {
                         if (i > 0) sql.Append(" || ");
-                        EmitInner(sql, method.Args[i], entityType, qualifyTarget);
+                        Emit(sql, method.Args[i], entityType, alias);
                     }
 
                     sql.Append(')');
@@ -667,31 +1002,31 @@ internal static class NpgsqlSqlGenerator
 
                 case "ABS":
                     sql.Append("ABS(");
-                    EmitArg(sql, method, 0, entityType, qualifyTarget);
+                    EmitArg(sql, method, 0, entityType, alias);
                     sql.Append(')');
                     break;
 
                 case "CEILING":
                     sql.Append("CEIL(");
-                    EmitArg(sql, method, 0, entityType, qualifyTarget);
+                    EmitArg(sql, method, 0, entityType, alias);
                     sql.Append(')');
                     break;
 
                 case "FLOOR":
                     sql.Append("FLOOR(");
-                    EmitArg(sql, method, 0, entityType, qualifyTarget);
+                    EmitArg(sql, method, 0, entityType, alias);
                     sql.Append(')');
                     break;
 
                 case "ROUND" when method.Args.Count == 1:
                     sql.Append("ROUND(");
-                    EmitArgs(sql, method, entityType, qualifyTarget);
+                    EmitArgs(sql, method, entityType, alias);
                     sql.Append(')');
                     break;
 
                 case "ROUND" when method.Args.Count == 2:
                     sql.Append("ROUND(");
-                    EmitArgs(sql, method, entityType, qualifyTarget);
+                    EmitArgs(sql, method, entityType, alias);
                     sql.Append(')');
                     break;
 
@@ -699,21 +1034,21 @@ internal static class NpgsqlSqlGenerator
                     // SQL Server ROUND(x, digits, 1) means truncate; PG equivalent is TRUNC(x, digits).
                     // Third arg is the truncate-flag; ignore its value (never emitted).
                     sql.Append("TRUNC(");
-                    EmitInner(sql, method.Args[0], entityType, qualifyTarget);
+                    Emit(sql, method.Args[0], entityType, alias);
                     sql.Append(", ");
-                    EmitInner(sql, method.Args[1], entityType, qualifyTarget);
+                    Emit(sql, method.Args[1], entityType, alias);
                     sql.Append(')');
                     break;
 
                 case "LEAST" when method.Args.Count == 2:
                     sql.Append("LEAST(");
-                    EmitArgs(sql, method, entityType, qualifyTarget);
+                    EmitArgs(sql, method, entityType, alias);
                     sql.Append(')');
                     break;
 
                 case "GREATEST" when method.Args.Count == 2:
                     sql.Append("GREATEST(");
-                    EmitArgs(sql, method, entityType, qualifyTarget);
+                    EmitArgs(sql, method, entityType, alias);
                     sql.Append(')');
                     break;
 
@@ -722,9 +1057,10 @@ internal static class NpgsqlSqlGenerator
             }
         }
 
-        private void EmitLike(StringBuilder sql, SqlLikeNode like, IEntityType entityType, bool qualifyTarget)
+        private void EmitLike(StringBuilder sql, SqlLikeNode like, IEntityType entityType, string? alias)
         {
-            AppendColumn(sql, like.Property, entityType, qualifyTarget);
+            AppendAlias(sql, alias);
+            sql.Append(Quote(ModelBinder.GetColumnName(like.Property, entityType)));
 
             var raw = like.PatternValue as string ?? throw new NotSupportedException("LIKE pattern must be a string.");
             var finalPattern = BuildLikePattern(raw, like.Kind);
@@ -762,36 +1098,36 @@ internal static class NpgsqlSqlGenerator
         // in NOT (...): the wrapper is wrong for nullable columns in both directions,
         // and a <> ALL rewrite would diverge from = ANY semantics. Only a NOT whose
         // direct inner is an IN distributes; deeper NOTs keep the wrapper.
-        private void EmitNot(StringBuilder sql, SqlNotNode not, IEntityType entityType, bool qualifyTarget)
+        private void EmitNot(StringBuilder sql, SqlNotNode not, IEntityType entityType, string? alias)
         {
             if (not.Inner is SqlInNode inNode)
             {
-                EmitInNegated(sql, inNode, entityType, qualifyTarget);
+                EmitInNegated(sql, inNode, entityType, alias);
                 return;
             }
 
             sql.Append("NOT (");
-            EmitInner(sql, not.Inner, entityType, qualifyTarget);
+            Emit(sql, not.Inner, entityType, alias);
             sql.Append(')');
         }
 
-        private string Column(SqlInNode inNode, IEntityType entityType, bool qualifyTarget)
-            => qualifyTarget
-                ? QualifiedColumn(inNode.Property, entityType)
+        private string Column(SqlInNode inNode, IEntityType entityType, string? alias)
+            => alias is not null
+                ? Quote(alias) + "." + Quote(ModelBinder.GetColumnName(inNode.Property, entityType))
                 : Quote(ModelBinder.GetColumnName(inNode.Property, entityType));
 
-        private void EmitIn(StringBuilder sql, SqlInNode inNode, IEntityType entityType, bool qualifyTarget)
+        private void EmitIn(StringBuilder sql, SqlInNode inNode, IEntityType entityType, string? alias)
         {
             // The translator never sets SqlInNode.Negated (negation arrives as SqlNotNode);
             // honor it anyway so both spellings agree.
             if (inNode.Negated)
             {
-                EmitInNegated(sql, inNode, entityType, qualifyTarget);
+                EmitInNegated(sql, inNode, entityType, alias);
                 return;
             }
 
             var (nonNulls, hasNull) = LargeListHelper.PartitionNulls(inNode.Values);
-            var col = Column(inNode, entityType, qualifyTarget);
+            var col = Column(inNode, entityType, alias);
 
             if (nonNulls.Count == 0)
             {
@@ -842,10 +1178,10 @@ internal static class NpgsqlSqlGenerator
             }
         }
 
-        private void EmitInNegated(StringBuilder sql, SqlInNode inNode, IEntityType entityType, bool qualifyTarget)
+        private void EmitInNegated(StringBuilder sql, SqlInNode inNode, IEntityType entityType, string? alias)
         {
             var (nonNulls, hasNull) = LargeListHelper.PartitionNulls(inNode.Values);
-            var col = Column(inNode, entityType, qualifyTarget);
+            var col = Column(inNode, entityType, alias);
 
             if (nonNulls.Count == 0)
             {
@@ -898,10 +1234,10 @@ internal static class NpgsqlSqlGenerator
             }
         }
 
-        private void EmitIsEmpty(StringBuilder sql, SqlIsEmptyNode empty, IEntityType entityType, bool qualifyTarget)
+        private void EmitIsEmpty(StringBuilder sql, SqlIsEmptyNode empty, IEntityType entityType, string? alias)
         {
-            var col = qualifyTarget
-                ? QualifiedColumn(empty.Property, entityType)
+            var col = alias is not null
+                ? Quote(alias) + "." + Quote(ModelBinder.GetColumnName(empty.Property, entityType))
                 : Quote(ModelBinder.GetColumnName(empty.Property, entityType));
 
             if (empty.Negated)

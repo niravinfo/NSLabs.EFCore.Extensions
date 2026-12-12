@@ -97,8 +97,9 @@ public class NpgsqlUpdateExecutionTests : NpgsqlTestBase
         await using (var ctx = Fixture.CreateContext())
         {
             await ctx.Items.ExecuteDeleteAsync();
+            // Alternate-key-unique seeds (Task 1 added the {Key1, Key2} alternate key).
             ctx.Items.Add(new Item { Id = 9201, Key1 = "a", Key2 = 0 });
-            ctx.Items.Add(new Item { Id = 9202, Key1 = "a", Key2 = 0 });
+            ctx.Items.Add(new Item { Id = 9202, Key1 = "a", Key2 = 7 });
             await ctx.SaveChangesAsync();
         }
 
@@ -112,7 +113,7 @@ public class NpgsqlUpdateExecutionTests : NpgsqlTestBase
         await using var verify = Fixture.CreateContext();
         var items = await verify.Items.AsNoTracking().OrderBy(x => x.Id).ToListAsync();
         Assert.Equal(5, items[0].Key2);
-        Assert.Equal(0, items[1].Key2);
+        Assert.Equal(7, items[1].Key2);
     }
 
     [Fact]
