@@ -52,6 +52,50 @@ public class EntityStyleExecutionTests : SqlServerTestBase
     }
 
     [Fact]
+    public async Task Entity_rows_update_flattened_complex_columns()
+    {
+        RequireDatabase();
+        const int id = 9307;
+
+        await using (var seed = Fixture.CreateContext())
+        {
+            seed.Items.Add(new Item
+            {
+                Id = id,
+                Key1 = "flattened-key",
+                Key2 = 1,
+                Key3 = 2,
+                CreatedAt = DateTime.UtcNow,
+                Details = new ItemDetails { Street = "Old St", City = "Oldtown", Zone = 1 }
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        var detachedRow = new Item
+        {
+            Id = id,
+            Key1 = "flattened-key",
+            Key2 = 1,
+            Key3 = 2,
+            CreatedAt = DateTime.UtcNow,
+            Details = new ItemDetails { Street = "1 Main St", City = "Portland", Zone = 3 }
+        };
+
+        await using (var context = Fixture.CreateContext())
+        {
+            var result = await context.Items.BulkUpdateAsync(b => b.Add([detachedRow]));
+
+            Assert.Equal(1, result.TotalRowsAffected);
+        }
+
+        await using var verify = Fixture.CreateContext();
+        var reloaded = await verify.Items.AsNoTracking().SingleAsync(x => x.Id == id);
+        Assert.Equal("1 Main St", reloaded.Details.Street);
+        Assert.Equal("Portland", reloaded.Details.City);
+        Assert.Equal(3, reloaded.Details.Zone);
+    }
+
+    [Fact]
     public async Task Custom_match_expression_matches_by_alternate_key_column()
     {
         RequireDatabase();

@@ -758,6 +758,30 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
             ? bindableProperties.Select(static p => (Property: p, Accessor: ModelBinder.CreateMemberAccessor(p))).ToArray()
             : [];
 
+        // Flattened value columns (complex properties, table-sharing owned navigations)
+        // are not root properties, so GetProperties() above never enumerates them and an
+        // entity-row update would silently keep their old DB values. Reuse the upsert
+        // payload enumeration/readers, filtered to bindable scalars exactly like the root
+        // list (and upsert's full-row matched-update list). JSON-mapped (ToJson) containers
+        // stay excluded by design: the helper skips them, the same boundary as the upsert
+        // INSERT payload; write a JSON container via Set(x => x.Contact, ...) instead.
+        // Resolved once per batch and only for updates, so models without flattened
+        // members pay a one-time empty enumeration here, never per-row work.
+        ModelBinder.FlattenedInsertColumn[] flattenedColumns = [];
+        if (update)
+        {
+            var flattenedColumnsList = new List<ModelBinder.FlattenedInsertColumn>();
+            foreach (var column in ModelBinder.GetFlattenedInsertColumns(entityType))
+            {
+                if (ModelBinder.IsBindableScalar(column.Property))
+                {
+                    flattenedColumnsList.Add(column);
+                }
+            }
+
+            flattenedColumns = flattenedColumnsList.ToArray();
+        }
+
         // Hoisted out of the per-row loop: resolves every mapped property through the EF
         // model and fixes the And/Or tree exactly once. Null when the match expression is
         // not a shape the plan models, in which case each row takes the rewrite below.
@@ -803,6 +827,18 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
                     {
                         Property = property,
                         Value = accessor.Convert(accessor.Read(row!))
+                    });
+                }
+
+                // Flattened columns after the root scalars (same order as the upsert
+                // payload). ReadFlattened binds NULL for a null container; writability
+                // is guaranteed by the IsBindableScalar filter above, as for root columns.
+                foreach (var column in flattenedColumns)
+                {
+                    operation.Assignments.Add(new BoundAssignment
+                    {
+                        Property = column.Property,
+                        Value = ReadFlattened(column.ContainerGetter, column.Accessor, row!)
                     });
                 }
             }

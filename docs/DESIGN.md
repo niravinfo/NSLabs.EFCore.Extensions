@@ -497,13 +497,17 @@ table-sharing owned navigations (recursively, with a visited-entity set preventi
 inverse-ownership loops); each leaf becomes an insert column with a hoisted, precompiled
 per-row reader. Columns land after the root scalars, before the discriminator; full-row
 matched updates also write flattened columns back (EF-parity full-row semantics).
+Entity-row `Update(rows)` / `Update(rows, match)` follow the same rule: `BindEntityRows`
+reuses the same enumeration and readers for its assignments, after the root scalars.
 
 Boundaries:
 
 - **JSON containers are excluded from INSERT payloads**; a fresh insert whose
   JSON-mapped members are NOT NULL surfaces the constraint from the database, while
   matched updates carry patches fine. This is structural: EF exposes no container
-  `IProperty` to enumerate (see 9.1).
+  `IProperty` to enumerate (see 9.1). The same exclusion applies to entity-row
+  `Update(rows)`: flattened scalar columns are written back, JSON containers are not;
+  write a whole JSON container through the selector API (`Set(x => x.Contact, ...)`).
 - **TPH edge (known limitation)**: flattened members declared on TPH *derived* types are
   under-enumerated when binding resolves against a sibling/base type; derived-type
   flattened columns may not all be inserted. Documented limitation; a unit-test pin is a
