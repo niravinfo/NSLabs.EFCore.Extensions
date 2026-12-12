@@ -248,19 +248,42 @@ internal static class SetExpressionTranslator
     }
 
     private static SqlNode AsBooleanPredicate(SqlNode node)
-        => node switch
+    {
+        if (node is SqlColumnNode col && IsBoolClrType(col.Property.ClrType))
         {
-            SqlColumnNode col when IsBoolClrType(col.Property.ClrType) => new SqlBooleanNode(col.Property),
-            // A bare bool JSON read or navigation subquery must not land in a boolean
-            // context raw: SQL Server rejects a non-predicate there (CASE WHEN / NOT /
-            // AND / OR). Compare it against one TRUE parameter, the same shape the
-            // column wrap gives via SqlBooleanNode ("[Col] = 1"). PostgreSQL/SQLite
-            // also accept the comparison, so no provider special-casing is needed.
+            return new SqlBooleanNode(col.Property);
+        }
+
+        // A bare bool JSON read or navigation subquery must not land in a boolean
+        // context raw: SQL Server rejects a non-predicate there (CASE WHEN / NOT /
+        // AND / OR). Compare it against one TRUE parameter, the same shape the
+        // column wrap gives via SqlBooleanNode ("[Col] = 1"). PostgreSQL/SQLite
+        // also accept the comparison, so no provider special-casing is needed.
+        // The terminal check unwraps the whole navigation chain: a multi-hop read
+        // is SqlNavigationNode{ SqlNavigationNode{ ... terminal } }.
+        return UnwrapNavigation(node) switch
+        {
+            SqlColumnNode terminalCol when IsBoolClrType(terminalCol.Property.ClrType) => TrueComparison(node),
             SqlJsonValueNode json when IsBoolClrType(json.ScalarProperty.ClrType) => TrueComparison(node),
-            SqlNavigationNode { Inner: SqlColumnNode terminal } when IsBoolClrType(terminal.Property.ClrType) => TrueComparison(node),
-            SqlNavigationNode { Inner: SqlJsonValueNode navJson } when IsBoolClrType(navJson.ScalarProperty.ClrType) => TrueComparison(node),
             _ => node
         };
+    }
+
+    /// <summary>
+    /// The terminal node of a navigation read: follows <see cref="SqlNavigationNode.Inner"/>
+    /// to the end of the chain (a column or a JSON read). Non-navigation nodes return
+    /// themselves, so direct reads and navigation reads share one terminal shape at the
+    /// call sites. Translation-time only; the walk is over the (tiny) navigation chain.
+    /// </summary>
+    private static SqlNode UnwrapNavigation(SqlNode node)
+    {
+        while (node is SqlNavigationNode navigation)
+        {
+            node = navigation.Inner;
+        }
+
+        return node;
+    }
 
     private static bool IsBoolClrType(Type type)
         => type == typeof(bool) || type == typeof(bool?);
@@ -448,32 +471,35 @@ internal static class SetExpressionTranslator
             if (rightNode is SqlNavigationNode navR && leftNode is SqlParameterNode ln && ln.Value is null)
                 return SqlNullCheckNode.ForNavigation(navR, isNotNull: isNotEqual);
 
-            // Non-null JSON comparisons convert the parameter through the terminal
-            // scalar's converter, exactly like the column handling below: the stored
-            // JSON representation is the provider value (enum-as-string: "Shipped").
+            // Non-null comparisons convert the parameter through the terminal
+            // scalar's converter, exactly like a direct read: a navigation read's
+            // terminal is the column/JSON node at the end of its chain, and the stored
+            // representation is the provider value (enum-as-string: "Shipped").
             // (Parameters reach here enum-normalized to ints; the helper reconstructs.)
-            if (leftNode is SqlJsonValueNode jsonLCmp && rightNode is SqlParameterNode rightJsonParam && rightJsonParam.Value is not null)
+            var leftTerminal = UnwrapNavigation(leftNode);
+            var rightTerminal = UnwrapNavigation(rightNode);
+            if (leftTerminal is SqlJsonValueNode jsonLCmp && rightNode is SqlParameterNode rightJsonParam && rightJsonParam.Value is not null)
                 rightNode = new SqlParameterNode(ModelBinder.ConvertJsonComparisonParameter(jsonLCmp.ScalarProperty, rightJsonParam.Value));
-            else if (rightNode is SqlJsonValueNode jsonRCmp && leftNode is SqlParameterNode leftJsonParam && leftJsonParam.Value is not null)
+            else if (rightTerminal is SqlJsonValueNode jsonRCmp && leftNode is SqlParameterNode leftJsonParam && leftJsonParam.Value is not null)
                 leftNode = new SqlParameterNode(ModelBinder.ConvertJsonComparisonParameter(jsonRCmp.ScalarProperty, leftJsonParam.Value));
             
             // Value converter handling for Equal/NotEqual
-            if (leftNode is SqlColumnNode leftCol && leftCol.ConvertedInTree && rightNode is SqlParameterNode rightParam && rightParam.Value is not null
+            if (leftTerminal is SqlColumnNode leftCol && leftCol.ConvertedInTree && rightNode is SqlParameterNode rightParam && rightParam.Value is not null
                 && leftCol.Property.ClrType.IsInstanceOfType(rightParam.Value))
             {
                 rightNode = new SqlParameterNode(ModelBinder.ConvertToProvider(leftCol.Property, rightParam.Value));
             }
-            else if (rightNode is SqlColumnNode rightCol && rightCol.ConvertedInTree && leftNode is SqlParameterNode leftParam && leftParam.Value is not null
+            else if (rightTerminal is SqlColumnNode rightCol && rightCol.ConvertedInTree && leftNode is SqlParameterNode leftParam && leftParam.Value is not null
                      && rightCol.Property.ClrType.IsInstanceOfType(leftParam.Value))
             {
                 leftNode = new SqlParameterNode(ModelBinder.ConvertToProvider(rightCol.Property, leftParam.Value));
             }
             // Also handle non-ConvertedInTree converters like predicate does
-            else if (leftNode is SqlColumnNode lc2 && !lc2.ConvertedInTree && rightNode is SqlParameterNode rp2 && rp2.Value is not null)
+            else if (leftTerminal is SqlColumnNode lc2 && !lc2.ConvertedInTree && rightNode is SqlParameterNode rp2 && rp2.Value is not null)
             {
                 rightNode = new SqlParameterNode(ModelBinder.ConvertToProvider(lc2.Property, rp2.Value));
             }
-            else if (rightNode is SqlColumnNode rc2 && !rc2.ConvertedInTree && leftNode is SqlParameterNode lp2 && lp2.Value is not null)
+            else if (rightTerminal is SqlColumnNode rc2 && !rc2.ConvertedInTree && leftNode is SqlParameterNode lp2 && lp2.Value is not null)
             {
                 leftNode = new SqlParameterNode(ModelBinder.ConvertToProvider(rc2.Property, lp2.Value));
             }
@@ -508,16 +534,19 @@ internal static class SetExpressionTranslator
                 rightNode = AsBooleanPredicate(rightNode);
             }
 
-            // For comparisons, handle converters (same as Equal)
+            // For comparisons, handle converters (same as Equal, through the
+            // navigation terminal when the operand is a navigation read)
             if (op is SqlBinaryOperator.LessThan or SqlBinaryOperator.LessThanOrEqual or SqlBinaryOperator.GreaterThan or SqlBinaryOperator.GreaterThanOrEqual)
             {
-                if (leftNode is SqlColumnNode lcc && !lcc.ConvertedInTree && rightNode is SqlParameterNode rpm && rpm.Value is not null)
+                var leftTerminal = UnwrapNavigation(leftNode);
+                var rightTerminal = UnwrapNavigation(rightNode);
+                if (leftTerminal is SqlColumnNode lcc && !lcc.ConvertedInTree && rightNode is SqlParameterNode rpm && rpm.Value is not null)
                     rightNode = new SqlParameterNode(ModelBinder.ConvertToProvider(lcc.Property, rpm.Value));
-                else if (rightNode is SqlColumnNode rcc && !rcc.ConvertedInTree && leftNode is SqlParameterNode lpm && lpm.Value is not null)
+                else if (rightTerminal is SqlColumnNode rcc && !rcc.ConvertedInTree && leftNode is SqlParameterNode lpm && lpm.Value is not null)
                     leftNode = new SqlParameterNode(ModelBinder.ConvertToProvider(rcc.Property, lpm.Value));
-                else if (leftNode is SqlJsonValueNode jsonLRel && rightNode is SqlParameterNode rpmJson && rpmJson.Value is not null)
+                else if (leftTerminal is SqlJsonValueNode jsonLRel && rightNode is SqlParameterNode rpmJson && rpmJson.Value is not null)
                     rightNode = new SqlParameterNode(ModelBinder.ConvertJsonComparisonParameter(jsonLRel.ScalarProperty, rpmJson.Value));
-                else if (rightNode is SqlJsonValueNode jsonRRel && leftNode is SqlParameterNode lpmJson && lpmJson.Value is not null)
+                else if (rightTerminal is SqlJsonValueNode jsonRRel && leftNode is SqlParameterNode lpmJson && lpmJson.Value is not null)
                     leftNode = new SqlParameterNode(ModelBinder.ConvertJsonComparisonParameter(jsonRRel.ScalarProperty, lpmJson.Value));
             }
 

@@ -188,6 +188,28 @@ public class ComputedSetNavigationGoldenSqlTests
         Assert.DoesNotContain("n2", sql);
     }
 
+    // Two hops here: the bool terminal is SqlNavigationNode{ SqlNavigationNode{
+    // SqlColumnNode }}, so the TRUE-comparison wrap must unwrap the whole chain.
+    [Fact]
+    public void Multi_hop_bool_navigation_terminal_in_conditional_compares_to_true()
+    {
+        var (sql, parameters) = NpgsqlHarness.GenerateSingle(b => b
+            .Update<Item>(op => op
+                .Where(x => x.Id == 1)
+                .Set(x => x.Key3, x => x.Order.ExplicitOrderedItem.Active ? 1 : 0)));
+
+        Assert.Contains(
+            "CASE WHEN (SELECT (SELECT \"n1\".\"Active\" FROM \"Items\" AS \"n1\" " +
+            "WHERE \"n1\".\"Id\" = \"n0\".\"ExplicitOrderItemId\") " +
+            "FROM \"Orders\" AS \"n0\" WHERE \"n0\".\"OrderNo\" = \"Items\".\"OrderNo\") = @p0 THEN @p1 ELSE @p2 END",
+            sql);
+        var p = NpgsqlHarness.Params(parameters);
+        Assert.Equal(true, p["@p0"]);
+        Assert.Equal(1, p["@p1"]);
+        Assert.Equal(0, p["@p2"]);
+        Assert.Equal(1, p["@p3"]);
+    }
+
     [Fact]
     public void Collection_navigation_in_set_rhs_throws()
     {

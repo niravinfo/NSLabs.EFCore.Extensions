@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using NSLabs.EFCore.Extensions.Internal;
 
 namespace NSLabs.EFCore.Extensions.Tests.Unit.SqlServer;
@@ -182,6 +183,56 @@ public class ComputedSetNavigationGoldenSqlTests
             sql);
     }
 
+    // A bare bool terminal two navigation hops deep must wrap as a comparison against
+    // one TRUE parameter, exactly like the one-hop case: the terminal node is
+    // SqlNavigationNode{ SqlNavigationNode{ SqlColumnNode }}, so the wrap has to unwrap
+    // the whole chain. SQL Server rejects the raw subquery in CASE WHEN.
+    [Fact]
+    public void Multi_hop_bool_navigation_terminal_in_conditional_compares_to_true()
+    {
+        var (sql, parameters) = Harness.GenerateSingle(b => b
+            .Update<Item>(op => op
+                .Where(x => x.Id == 1)
+                .Set(x => x.Key3, x => x.Order.ExplicitOrderedItem.Active ? 1 : 0)));
+
+        Assert.Equal(
+            "DECLARE @rc0 int; " +
+            "UPDATE [Items] SET [Key3] = CASE WHEN (SELECT (SELECT [n1].[Active] FROM [Items] AS [n1] " +
+            "WHERE [n1].[Id] = [n0].[ExplicitOrderItemId]) " +
+            "FROM [Orders] AS [n0] WHERE [n0].[OrderNo] = [Items].[OrderNo]) = @p0 THEN @p1 ELSE @p2 END " +
+            "WHERE [Id] = @p3; " +
+            "SET @rc0 = @@ROWCOUNT; " +
+            "SELECT @rc0 AS Op0;",
+            sql);
+        var p = Harness.Params(parameters);
+        Assert.Equal(true, p["@p0"]);
+        Assert.Equal(1, p["@p1"]);
+        Assert.Equal(0, p["@p2"]);
+        Assert.Equal(1, p["@p3"]);
+    }
+
+    [Fact]
+    public void Navigation_enum_equality_converts_parameter_through_terminal_converter()
+    {
+        // Order.Status carries HasConversion<int>() in the shared model: the comparison
+        // parameter must reach the subquery as the provider value (int 1), converted
+        // through the terminal property's converter like a direct column comparison.
+        var (sql, parameters) = Harness.GenerateSingle(b => b
+            .Update<Item>(op => op
+                .Where(x => x.Id == 1)
+                .Set(x => x.Key3, x => x.Order.Status == OrderStatus.Shipped ? 1 : 0)));
+
+        Assert.Contains(
+            "CASE WHEN (SELECT [n0].[Status] FROM [Orders] AS [n0] " +
+            "WHERE [n0].[OrderNo] = [Items].[OrderNo]) = @p0 THEN @p1 ELSE @p2 END",
+            sql);
+        var p = Harness.Params(parameters);
+        Assert.Equal(1, p["@p0"]);
+        Assert.Equal(1, p["@p1"]);
+        Assert.Equal(0, p["@p2"]);
+        Assert.Equal(1, p["@p3"]);
+    }
+
     [Fact]
     public void Collection_navigation_in_set_rhs_throws()
     {
@@ -282,6 +333,67 @@ public class ComputedSetNavigationGoldenSqlTests
         Assert.Single(chunks[1].Parameters);
     }
 
+    // The terminal property behind a navigation carries HasConversion<string>(): the
+    // enum-normalized parameter (int) must convert to the provider string, exactly like
+    // a direct column comparison. A raw int parameter would compare the stored text
+    // against a number (provider error on Npgsql, wrong match elsewhere).
+    [Fact]
+    public void Navigation_string_converted_enum_equality_converts_parameter()
+    {
+        var (sql, parameters) = GenerateNavStringStatus(b => b
+            .Update<NavStringStatusRoot>(op => op
+                .Where(x => x.Id == 1)
+                .Set(x => x.Key3, x => x.Target.Status == OrderStatus.Shipped ? 1 : 0)));
+
+        Assert.Contains(
+            "(SELECT [n0].[Status] FROM [NavStringStatusTargets] AS [n0] " +
+            "WHERE [n0].[Id] = [NavStringStatusRoots].[NavStringStatusTargetId]) = @p0",
+            sql);
+        Assert.Equal("Shipped", Harness.Params(parameters)["@p0"]);
+    }
+
+    [Fact]
+    public void Navigation_string_converted_enum_relational_converts_parameter()
+    {
+        var (sql, parameters) = GenerateNavStringStatus(b => b
+            .Update<NavStringStatusRoot>(op => op
+                .Where(x => x.Id == 1)
+                .Set(x => x.Key3, x => x.Target.Status < OrderStatus.Delivered ? 1 : 0)));
+
+        Assert.Contains(
+            "(SELECT [n0].[Status] FROM [NavStringStatusTargets] AS [n0] " +
+            "WHERE [n0].[Id] = [NavStringStatusRoots].[NavStringStatusTargetId]) < @p0",
+            sql);
+        Assert.Equal("Delivered", Harness.Params(parameters)["@p0"]);
+    }
+
+    [Fact]
+    public void Navigation_json_string_converted_enum_equality_converts_parameter()
+    {
+        // JSON terminal inside a navigation subquery: same conversion rule as a direct
+        // JSON read (the stored JSON representation is the provider value).
+        var (sql, parameters) = GenerateNavStringStatus(b => b
+            .Update<NavStringStatusRoot>(op => op
+                .Where(x => x.Id == 1)
+                .Set(x => x.Key3, x => x.Target.Contact.Status == OrderStatus.Shipped ? 1 : 0)));
+
+        Assert.Contains("JSON_VALUE([n0].[Contact], '$.Status')", sql);
+        Assert.Equal("Shipped", Harness.Params(parameters)["@p0"]);
+    }
+
+    private static (string Sql, IReadOnlyList<SqlParam> Parameters) GenerateNavStringStatus(Action<IBulkBatch> build)
+    {
+        using var context = new NavStringStatusContext();
+        var batch = new BulkBatch(context);
+        build(batch);
+        var chunks = new SqlServerProvider().Generate(
+            batch.Operations,
+            Harness.BulkExecuteOptionsDefaults.MaxParametersPerCommand,
+            context);
+        var chunk = Assert.Single(chunks);
+        return (Harness.Normalize(chunk.CommandText), chunk.Parameters);
+    }
+
     [Fact]
     public void Method_call_wraps_navigation_subquery()
     {
@@ -294,5 +406,63 @@ public class ComputedSetNavigationGoldenSqlTests
             "SET [Key1] = LTRIM(RTRIM((SELECT [n0].[Tier] FROM [CustomerComps] AS [n0] " +
             "WHERE [n0].[ItemKey1] = [Items].[Key1] AND [n0].[ItemKey2] = [Items].[Key2])))",
             sql);
+    }
+}
+
+// Test-local model for converter-through-navigation: the target's Status column and its
+// JSON contact Status both store the enum as a string, so a comparison parameter is only
+// correct once the terminal property's converter has run.
+public sealed class NavStringStatusRoot
+{
+    public int Id { get; set; }
+
+    public int? NavStringStatusTargetId { get; set; }
+
+    public NavStringStatusTarget? Target { get; set; }
+
+    public int Key3 { get; set; }
+}
+
+public sealed class NavStringStatusTarget
+{
+    public int Id { get; set; }
+
+    public OrderStatus Status { get; set; }
+
+    public NavStringStatusContact? Contact { get; set; }
+}
+
+public sealed class NavStringStatusContact
+{
+    public OrderStatus Status { get; set; }
+}
+
+internal sealed class NavStringStatusContext : DbContext
+{
+    protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
+        => optionsBuilder.UseSqlServer("Server=tcp:localhost,1433;Database=BulkExtensionsTest;User Id=test;Password=test;TrustServerCertificate=True;");
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<NavStringStatusRoot>(entity =>
+        {
+            entity.ToTable("NavStringStatusRoots");
+            entity.HasKey(x => x.Id);
+            entity.HasOne(x => x.Target)
+                .WithMany()
+                .HasForeignKey(x => x.NavStringStatusTargetId);
+        });
+
+        modelBuilder.Entity<NavStringStatusTarget>(entity =>
+        {
+            entity.ToTable("NavStringStatusTargets");
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Status).HasConversion<string>();
+            entity.OwnsOne(x => x.Contact, b =>
+            {
+                b.ToJson();
+                b.Property(x => x.Status).HasConversion<string>();
+            });
+        });
     }
 }
