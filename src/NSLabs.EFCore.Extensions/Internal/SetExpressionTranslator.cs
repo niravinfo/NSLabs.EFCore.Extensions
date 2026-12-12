@@ -204,6 +204,7 @@ internal static class SetExpressionTranslator
                 else if (containerMember is not null)
                 {
                     var segment = hop.NextType?.GetJsonPropertyName() ?? chain[index].Name;
+                    EntityMemberResolver.ValidateJsonPathSegment(segment);
                     prefix = prefix is null ? segment : prefix + "." + segment;
                 }
 

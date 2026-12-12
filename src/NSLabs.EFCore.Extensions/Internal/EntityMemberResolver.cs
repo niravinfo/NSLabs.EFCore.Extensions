@@ -85,11 +85,13 @@ internal static class EntityMemberResolver
             // and no container IProperty exists on the owner (its absence is also verified),
             // so the resolution carries the resolved column name instead. The path is
             // container-relative: path functions take the container column separately.
+            var jsonName = scalar.GetJsonPropertyName() ?? member.Name;
+            ValidateJsonPathSegment(jsonName);
             return new MemberResolution(
                 MemberResolutionKind.JsonScalar,
                 ScalarProperty: scalar,
                 ContainerColumnName: container,
-                JsonPath: "$." + (scalar.GetJsonPropertyName() ?? member.Name));
+                JsonPath: "$." + jsonName);
         }
 
         if (type is IComplexType complex && complex.FindComplexProperty(member) is { } complexProperty)
@@ -125,6 +127,29 @@ internal static class EntityMemberResolver
         // Shared "not part of the EF model" diagnostic; kept byte-identical with the pre-resolver behavior.
         throw new InvalidOperationException(
             $"Property '{type.DisplayName()}.{member.Name}' is not part of the EF model and cannot be used in bulk operations.");
+    }
+
+    private static readonly char[] JsonPathSegmentInvalidChars = ['.', '\\', '[', ']'];
+
+    /// <summary>
+    /// Rejects a JSON property name that cannot appear as one segment of the dot-joined
+    /// paths built here: on every provider '.' (and '['/']' on SQL Server/SQLite, '\\'
+    /// on SQLite paths and in PostgreSQL patch arrays) is path syntax, so a name like
+    /// "unit.price" would silently be re-pathed as nested navigation instead of matching
+    /// the single key the whole-document writer emits. Failing here, where the path is
+    /// built, keeps every consumer safe; whole-document writes never build a path and
+    /// are unaffected. Runs once per cached hop (terminal names) or per chain walk
+    /// (intermediate names) over a short name, so it adds no measurable cost.
+    /// </summary>
+    internal static void ValidateJsonPathSegment(string segment)
+    {
+        if (segment.IndexOfAny(JsonPathSegmentInvalidChars) >= 0)
+        {
+            throw new NotSupportedException(
+                $"JSON property name '{segment}' contains path-significant characters ('.', '\\\\', '[', ']') and cannot be used in JSON path reads/patches: " +
+                "it would be interpreted as nested navigation instead of one property. " +
+                "Rename it without those characters (for example HasJsonPropertyName(\"unit_price\")). Whole-document JSON writes are unaffected.");
+        }
     }
 
     private static MemberResolution ContainerHop(ITypeBase target, string memberName, bool isCollection = false)
@@ -246,6 +271,7 @@ internal static class EntityMemberResolver
                         // both complex properties and owned navigations, with the CLR name
                         // as fallback.
                         var segment = hop.NextType?.GetJsonPropertyName() ?? chain[i].Name;
+                        ValidateJsonPathSegment(segment);
                         jsonPrefix = jsonPrefix is null ? segment : jsonPrefix + "." + segment;
                     }
 
