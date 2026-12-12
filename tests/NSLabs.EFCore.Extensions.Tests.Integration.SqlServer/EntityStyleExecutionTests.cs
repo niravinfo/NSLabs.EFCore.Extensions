@@ -103,12 +103,26 @@ public class EntityStyleExecutionTests : SqlServerTestBase
         var seededId = 0;
         await using (var seed = Fixture.CreateContext())
         {
-            seed.Customers.Add(new Customer { Code = "C-9401", Name = "Original", Active = true });
+            seed.Customers.Add(new Customer
+            {
+                Code = "C-9401",
+                Name = "Original",
+                Active = true,
+                Profile = new CustomerProfile { DisplayName = "Original profile", VerifiedAt = new DateTime(2025, 1, 1) }
+            });
             await seed.SaveChangesAsync();
             seededId = seed.Customers.Local.Single().Id;
         }
 
-        var detachedRow = new Customer { Code = "C-9401", Name = "Renamed", Active = false };
+        // Valid (post-1753) dates: bulk parameters are untyped, so SqlClient infers
+        // legacy datetime for DateTime values and rejects default(DateTime).
+        var detachedRow = new Customer
+        {
+            Code = "C-9401",
+            Name = "Renamed",
+            Active = false,
+            Profile = new CustomerProfile { DisplayName = "Updated profile", VerifiedAt = new DateTime(2026, 1, 1) }
+        };
 
         await using (var context = Fixture.CreateContext())
         {
@@ -123,6 +137,8 @@ public class EntityStyleExecutionTests : SqlServerTestBase
         Assert.Equal("Renamed", customer.Name);
         Assert.False(customer.Active);
         Assert.Equal(seededId, customer.Id);
+        Assert.Equal("Updated profile", customer.Profile.DisplayName);
+        Assert.Equal(new DateTime(2026, 1, 1), customer.Profile.VerifiedAt);
     }
 
     [Fact]
