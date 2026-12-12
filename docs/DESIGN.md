@@ -470,12 +470,14 @@ SET [Contact] =                   SET "Contact" =                           SET 
   members explicit; shadow properties skipped) — the same document EF writes on insert.
 - **Null patch values:** SQL Server `JSON_MODIFY` lax mode **removes the member** (EF
   parity, dotnet/efcore#33392); SQLite `json_set` and PostgreSQL store a **JSON null**
-  at the path. PostgreSQL needs the `COALESCE` above to get there: `jsonb_set` is
+  at the path. PostgreSQL needs the handling above to get there: `jsonb_set` is
   STRICT (NULL ON NULL INPUT) and `to_jsonb(SQL NULL)` is SQL NULL, so a bare
   `to_jsonb(@p)` NULL patch would NULL the entire document column (PG bug #13961;
   same defect acknowledged in efcore.pg#3850). The COALESCE also covers patch values
   that are only NULL at runtime (computed SET expressions), which a client-side
-  constant check could not catch.
+  constant check could not catch. A patch value already known to be NULL at emission
+  emits the `'null'::jsonb` literal with no parameter instead, because an untyped NULL
+  parameter cannot drive `to_jsonb(anyelement)` (PG 42804).
 - **Typed (non-string) reads**: SQL Server wraps with `CAST(JSON_VALUE(...) AS {store
   type})` whenever the CLR type is not string (`JSON_VALUE` returns fixed nvarchar(4000));
   SQLite emits **no CAST** (`json_extract` returns the JSON value's natural type and

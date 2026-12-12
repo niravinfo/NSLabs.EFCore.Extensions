@@ -253,12 +253,15 @@ internal static class NpgsqlSqlGenerator
     // Patch values wrap in COALESCE(to_jsonb(...), 'null'::jsonb): jsonb_set's third
     // argument must be jsonb and the raw value is a bare CLR scalar; to_jsonb('Austin')
     // is "Austin", while 'Austin'::jsonb errors ('Austin' is not valid JSON). jsonb_set
-    // is STRICT and to_jsonb(SQL NULL) is SQL NULL, so the COALESCE stores a JSON null
-    // at the path for a null patch value (constant or computed) instead of NULLing the
-    // whole document; that matches SQLite's json_set (SQL Server's JSON_MODIFY removes
-    // the member). Whole-container writes carry the bind-time serialized document
-    // string, cast ::jsonb because the column is jsonb. Emission consumes one parameter
-    // per path value; the planner already counts each path assignment as 1.
+    // is STRICT and to_jsonb(SQL NULL) is SQL NULL, so a null patch value stores a JSON
+    // null at the path instead of NULLing the whole document: the COALESCE covers values
+    // that are null at runtime, and a value already known null at emission emits the
+    // 'null'::jsonb literal with no parameter (an untyped NULL parameter cannot drive
+    // to_jsonb(anyelement)). That matches SQLite's json_set (SQL Server's JSON_MODIFY
+    // removes the member). Whole-container writes carry the bind-time serialized
+    // document string, cast ::jsonb because the column is jsonb. Emission consumes one
+    // parameter per path value except a known-null patch (above); the planner counts
+    // each path assignment as 1 regardless, a conservative over-count there.
     private static void EmitAssignments(
         ParameterEmitter emitter,
         StringBuilder sql,
@@ -359,6 +362,22 @@ internal static class NpgsqlSqlGenerator
 
             sql.Append(", '");
             AppendJsonPathArray(sql, assignment.JsonPatchPath);
+
+            // A patch value already known to be SQL NULL at emission (a constant null, or
+            // a computed expression that is a direct null parameter) emits the JSON-null
+            // literal and no parameter: an untyped NULL parameter cannot drive
+            // to_jsonb(anyelement) (PG 42804), and a typed SQL NULL would NULL the whole
+            // document through the STRICT jsonb_set. Values only null at runtime keep the
+            // COALESCE(to_jsonb(...), 'null'::jsonb) form below.
+            var isKnownNullPatch = assignment.ValueExpression is null
+                ? assignment.Value is null
+                : assignment.ValueExpression is SqlParameterNode { Value: null };
+            if (isKnownNullPatch)
+            {
+                sql.Append("', 'null'::jsonb)");
+                continue;
+            }
+
             sql.Append("', COALESCE(to_jsonb(");
             if (assignment.ValueExpression is not null)
             {

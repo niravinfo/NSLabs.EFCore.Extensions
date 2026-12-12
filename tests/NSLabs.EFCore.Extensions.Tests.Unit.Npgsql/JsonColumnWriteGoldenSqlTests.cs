@@ -14,9 +14,11 @@ namespace NSLabs.EFCore.Extensions.Tests.Unit.Npgsql;
 // 'Austin'::jsonb which errors; 'Austin' is not valid JSON).
 //
 // A SQL NULL patch value stores a JSON null at the path only: jsonb_set is STRICT and
-// to_jsonb(SQL NULL) is SQL NULL, which would otherwise NULL the WHOLE document. This
-// matches SQLite's json_set; SQL Server's JSON_MODIFY removes the member instead.
-// See the generator comment.
+// to_jsonb(SQL NULL) is SQL NULL, which would otherwise NULL the WHOLE document, and an
+// untyped NULL parameter cannot drive to_jsonb(anyelement) at all. Known-null patches
+// emit the 'null'::jsonb literal with no parameter; runtime-null values are covered by
+// COALESCE(to_jsonb(...), 'null'::jsonb). This matches SQLite's json_set; SQL Server's
+// JSON_MODIFY removes the member instead. See the generator comment.
 public class JsonColumnWriteGoldenSqlTests
 {
     [Fact]
@@ -117,17 +119,40 @@ public class JsonColumnWriteGoldenSqlTests
                 .Set<string>(x => x.Contact.City, (string?)null)));
 
         // jsonb_set is STRICT and to_jsonb(NULL) is SQL NULL, so a bare to_jsonb(@p0)
-        // would NULL the entire document. COALESCE turns a SQL NULL patch value (constant
-        // or computed at runtime) into a JSON null at the path only, matching SQLite's
-        // json_set. SQL Server's JSON_MODIFY still removes the member instead.
+        // would NULL the entire document; worse, an untyped NULL parameter cannot drive
+        // to_jsonb(anyelement) at all (PG 42804). A patch value already known to be SQL
+        // NULL therefore emits the 'null'::jsonb literal and no parameter, storing a JSON
+        // null at the path only, matching SQLite's json_set. SQL Server's JSON_MODIFY
+        // still removes the member instead.
         Assert.Equal(
-            "UPDATE \"Customers\" SET \"Contact\" = jsonb_set(\"Contact\", '{City}', COALESCE(to_jsonb(@p0), 'null'::jsonb)) " +
-            "WHERE \"Id\" = @p1;",
+            "UPDATE \"Customers\" SET \"Contact\" = jsonb_set(\"Contact\", '{City}', 'null'::jsonb) " +
+            "WHERE \"Id\" = @p0;",
             sql);
 
         var p = NpgsqlHarness.Params(parameters);
-        Assert.Null(p["@p0"]);
-        Assert.Equal(1, p["@p1"]);
+        Assert.Single(parameters);
+        Assert.Equal(1, p["@p0"]);
+    }
+
+    [Fact]
+    public void Computed_null_patch_value_emits_json_null_literal()
+    {
+        var (sql, parameters) = NpgsqlHarness.GenerateSingle(b => b
+            .Update<Customer>(op => op
+                .Where(x => x.Id == 1)
+                .Set(x => x.Contact.City, x => (string?)null)));
+
+        // Same known-null shape as the constant case: a direct NULL parameter node emits
+        // no parameter. (A computed expression that is merely null at runtime, e.g. a
+        // nullable column, keeps the COALESCE(to_jsonb(...)) form.)
+        Assert.Equal(
+            "UPDATE \"Customers\" SET \"Contact\" = jsonb_set(\"Contact\", '{City}', 'null'::jsonb) " +
+            "WHERE \"Id\" = @p0;",
+            sql);
+
+        var p = NpgsqlHarness.Params(parameters);
+        Assert.Single(parameters);
+        Assert.Equal(1, p["@p0"]);
     }
 
     [Fact]
