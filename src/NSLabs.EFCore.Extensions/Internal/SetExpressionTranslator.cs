@@ -478,6 +478,17 @@ internal static class SetExpressionTranslator
                 : inner;
         }
 
+        if (convert.Type == typeof(object))
+        {
+            // Boxing/reference casts to object are stripped: EF emits no CAST
+            // for boxed IN items, and for explicit (object) casts on typed
+            // columns the column type drives the comparison. (Pre-cast
+            // behavior for these shapes.)
+            return inner is SqlColumnNode objectColumn
+                ? new SqlColumnNode(objectColumn.Property) { ConvertedInTree = true }
+                : inner;
+        }
+
         var targetType = Nullable.GetUnderlyingType(convert.Type) ?? convert.Type;
         if (targetType.IsEnum)
         {

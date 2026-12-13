@@ -73,11 +73,16 @@ public class EfParityBoolGoldenSqlTests
     [Fact]
     public void JsonBoolPatch_computed_comparison_is_not_bool_wrapped()
     {
-        var (sql, _) = Harness.GenerateSingle(b => b.Update<JsonEnumCustomer>(op => op
+        // A predicate is not a value expression in T-SQL, so a predicate-shaped
+        // JSON patch value cannot be emitted inside JSON_MODIFY on SqlServer.
+        // EF rejects ExecuteUpdate on JSON-mapped owned types outright, the spec
+        // excluded patch targets from bool wrapping, and Sqlite already throws
+        // its SQL-sourced-bool guard here: SqlServer throws loudly too instead
+        // of generating invalid SQL. (Ternary/constant bool patches still work.)
+        var ex = Assert.Throws<NotSupportedException>(() => Harness.GenerateSingle(b => b.Update<JsonEnumCustomer>(op => op
             .Where(x => x.Id == 1)
-            .Set(x => x.Contact.Vip, x => x.Id > 1)));
-        Assert.Contains("JSON_MODIFY", sql);
-        Assert.DoesNotContain("CAST(1 AS bit)", sql);
+            .Set(x => x.Contact.Vip, x => x.Id > 1))));
+        Assert.Contains("JSON", ex.Message);
     }
 
     [Fact]

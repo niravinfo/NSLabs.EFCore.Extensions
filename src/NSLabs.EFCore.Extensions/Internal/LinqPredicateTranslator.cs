@@ -66,6 +66,17 @@ internal static class LinqPredicateTranslator
                 : inner;
         }
 
+        if (convert.Type == typeof(object))
+        {
+            // Boxing/reference casts to object are stripped: EF emits no CAST
+            // for boxed IN items, and for explicit (object) casts on typed
+            // columns the column type drives the comparison. (Pre-cast
+            // behavior for these shapes.)
+            return inner is SqlColumnNode objectColumn
+                ? new SqlColumnNode(objectColumn.Property) { ConvertedInTree = true }
+                : inner;
+        }
+
         var targetType = Nullable.GetUnderlyingType(convert.Type) ?? convert.Type;
         if (targetType.IsEnum)
         {
@@ -612,8 +623,9 @@ internal static class LinqPredicateTranslator
         // the MemoryExtensions span element lift): real casts survive as
         // SqlCastNode so result type and emission stay faithful.
         while (expression is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } convert
-            && (Nullable.GetUnderlyingType(convert.Type) ?? convert.Type)
-                == (Nullable.GetUnderlyingType(convert.Operand.Type) ?? convert.Operand.Type))
+            && (convert.Type == typeof(object)
+                || (Nullable.GetUnderlyingType(convert.Type) ?? convert.Type)
+                    == (Nullable.GetUnderlyingType(convert.Operand.Type) ?? convert.Operand.Type)))
         {
             expression = convert.Operand;
         }

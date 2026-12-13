@@ -75,4 +75,35 @@ public class EfParityCastGoldenSqlTests
         Assert.DoesNotContain("CAST([Status]", sql2);
         Assert.Contains("[Status] = @p", sql2);
     }
+
+    [Fact]
+    public void ObjectArrayContains_renders_plain_in_without_cast()
+    {
+        var objs = new object[] { 1, 2 };
+        var (sql, _) = Harness.GenerateSingle(b => b.Update<Item>(op => op
+            .Where(x => objs.Contains(x.Key2))
+            .Set(x => x.Key3, 1)));
+        Assert.Contains("[Key2] IN (", sql);
+        Assert.DoesNotContain("CAST(", sql);
+    }
+
+    [Fact]
+    public void ObjectCastEquality_renders_plain_column()
+    {
+        var (sql, _) = Harness.GenerateSingle(b => b.Update<Item>(op => op
+            .Where(x => (object)x.Key1 == "a")
+            .Set(x => x.Key3, 1)));
+        Assert.Contains("[Key1] = @p", sql);
+        Assert.DoesNotContain("CAST(", sql);
+    }
+
+    [Fact]
+    public void ObjectCastInSetTernary_renders_plain_column()
+    {
+        var (sql, _) = Harness.GenerateSingle(b => b.Update<Item>(op => op
+            .Where(x => x.Id == 1)
+            .Set(x => x.Key3, x => (object)x.Key1 == "a" ? 1 : 0)));
+        Assert.Contains("CASE WHEN [Key1] = @p", sql);
+        Assert.DoesNotContain("CAST(", sql);
+    }
 }

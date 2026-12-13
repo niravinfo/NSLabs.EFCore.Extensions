@@ -64,4 +64,14 @@ public class EfParityCastGoldenSqlTests
             .Set(x => x.Key3, 1)));
         Assert.DoesNotContain("CAST(\"Status\"", sql2);
     }
+
+    [Fact]
+    public void ObjectCastEquality_renders_plain_column()
+    {
+        var (sql, _) = SqliteHarness.GenerateSingle(b => b.Update<Item>(op => op
+            .Where(x => (object)x.Key1 == "a")
+            .Set(x => x.Key3, 1)));
+        Assert.Contains("\"Key1\" = @p", sql);
+        Assert.DoesNotContain("CAST(", sql);
+    }
 }

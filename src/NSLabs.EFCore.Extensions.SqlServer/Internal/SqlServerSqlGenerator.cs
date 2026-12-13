@@ -460,6 +460,19 @@ internal static class SqlServerSqlGenerator
         }
     }
 
+    private static bool IsPredicateShaped(SqlNode node) => node switch
+    {
+        SqlLikeNode => true,
+        SqlNotNode => true,
+        SqlNullCheckNode => true,
+        SqlBooleanNode => true,
+        SqlBinaryNode binary => binary.Operator is SqlBinaryOperator.Equal or SqlBinaryOperator.NotEqual
+            or SqlBinaryOperator.LessThan or SqlBinaryOperator.LessThanOrEqual
+            or SqlBinaryOperator.GreaterThan or SqlBinaryOperator.GreaterThanOrEqual
+            or SqlBinaryOperator.And or SqlBinaryOperator.Or,
+        _ => false
+    };
+
     private static void EmitJsonPatchChain(
         ParameterEmitter emitter,
         StringBuilder sql,
@@ -500,6 +513,17 @@ internal static class SqlServerSqlGenerator
             sql.Append("', ");
             if (assignment.ValueExpression is not null)
             {
+                // A predicate is not a value expression in T-SQL, so a
+                // predicate-shaped patch value (comparison, LIKE, NOT, null
+                // check) cannot be emitted inside JSON_MODIFY. Throw loudly
+                // instead of generating invalid SQL (Sqlite already throws
+                // its SQL-sourced-bool guard for this shape).
+                if (IsPredicateShaped(assignment.ValueExpression))
+                {
+                    throw new NotSupportedException(
+                        $"Computed JSON patch for '{assignment.JsonPatchPath}' has a predicate-shaped value, which cannot be emitted inside JSON_MODIFY on SQL Server. Use a constant value or a ternary (CASE WHEN ...) value instead.");
+                }
+
                 emitter.Emit(sql, assignment.ValueExpression, entityType, alias);
             }
             else
