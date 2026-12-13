@@ -51,7 +51,7 @@ public class MixedAndEntityRowTests
 
         Assert.Equal(
             "DECLARE @rc0 int; " +
-            "UPDATE [Items] SET [Active] = @p0, [Key1] = @p1, [Key2] = @p2, [Key3] = @p3, [ParentId] = @p4, [Status] = @p5 WHERE [Id] = @p6; " +
+            "UPDATE [Items] SET [Active] = @p0, [Key1] = @p1, [Key2] = @p2, [Key3] = @p3, [OrderNo] = @p4, [ParentId] = @p5, [Status] = @p6, [Details_City] = @p7, [Details_Street] = @p8, [Details_Zone] = @p9 WHERE [Id] = @p10; " +
             "SET @rc0 = @@ROWCOUNT; " +
             "SELECT @rc0 AS Op0;",
             sql);
@@ -62,8 +62,44 @@ public class MixedAndEntityRowTests
         Assert.Equal(1, p["@p2"]);
         Assert.Equal(2, p["@p3"]);
         Assert.Null(p["@p4"]);
-        Assert.Equal(0, p["@p5"]);
-        Assert.Equal(5, p["@p6"]);
+        Assert.Null(p["@p5"]);
+        Assert.Equal(0, p["@p6"]);
+        Assert.Null(p["@p7"]); // Details.City (default ItemDetails)
+        Assert.Equal("", p["@p8"]); // Details.Street
+        Assert.Equal(0, p["@p9"]); // Details.Zone
+        Assert.Equal(5, p["@p10"]);
+    }
+
+    [Fact]
+    public void Entity_rows_write_flattened_complex_columns()
+    {
+        var row = new Item
+        {
+            Id = 5,
+            Key1 = "a",
+            Key2 = 1,
+            Key3 = 2,
+            Status = OrderStatus.Pending,
+            Active = true,
+            ParentId = null,
+            CreatedAt = new DateTime(2099, 1, 1),
+            Details = new ItemDetails { Street = "1 Main St", City = "Portland", Zone = 3 }
+        };
+
+        var (sql, parameters) = Harness.GenerateSingle(b => b.Update<Item>([row]));
+
+        Assert.Equal(
+            "DECLARE @rc0 int; " +
+            "UPDATE [Items] SET [Active] = @p0, [Key1] = @p1, [Key2] = @p2, [Key3] = @p3, [OrderNo] = @p4, [ParentId] = @p5, [Status] = @p6, [Details_City] = @p7, [Details_Street] = @p8, [Details_Zone] = @p9 WHERE [Id] = @p10; " +
+            "SET @rc0 = @@ROWCOUNT; " +
+            "SELECT @rc0 AS Op0;",
+            sql);
+
+        var p = Harness.Params(parameters);
+        Assert.Equal("Portland", p["@p7"]);
+        Assert.Equal("1 Main St", p["@p8"]);
+        Assert.Equal(3, p["@p9"]);
+        Assert.Equal(5, p["@p10"]);
     }
 
     [Fact]
@@ -79,19 +115,19 @@ public class MixedAndEntityRowTests
             .Update<Customer>(rows, (row, x) => x.Code == row.Code));
 
         Assert.Contains(
-            "UPDATE [Customers] SET [Active] = @p0, [Code] = @p1, [Name] = @p2 WHERE [Code] = @p3; ",
+            "UPDATE [Customers] SET [Active] = @p0, [Code] = @p1, [Name] = @p2, [Profile_DisplayName] = @p3, [Profile_VerifiedAt] = @p4 WHERE [Code] = @p5; ",
             sql);
         Assert.Contains(
-            "UPDATE [Customers] SET [Active] = @p4, [Code] = @p5, [Name] = @p6 WHERE [Code] = @p7; ",
+            "UPDATE [Customers] SET [Active] = @p6, [Code] = @p7, [Name] = @p8, [Profile_DisplayName] = @p9, [Profile_VerifiedAt] = @p10 WHERE [Code] = @p11; ",
             sql);
         Assert.Contains("SELECT @rc0 AS Op0, @rc1 AS Op1;", sql);
         Assert.DoesNotContain("[Id]", sql);
 
         var p = Harness.Params(parameters);
         Assert.Equal("A", p["@p1"]);
-        Assert.Equal("A", p["@p3"]);
-        Assert.Equal(false, p["@p4"]);
-        Assert.Equal("B", p["@p7"]);
+        Assert.Equal("A", p["@p5"]);
+        Assert.Equal(false, p["@p6"]);
+        Assert.Equal("B", p["@p11"]);
     }
 
     [Fact]
@@ -115,16 +151,16 @@ public class MixedAndEntityRowTests
 
         Assert.Equal(
             "DECLARE @rc0 int; " +
-            "UPDATE [Items] SET [Active] = @p0, [Key1] = @p1, [Key2] = @p2, [Key3] = @p3, [ParentId] = @p4, [Status] = @p5 " +
-            "WHERE ([Id] = @p6 AND (@p7 = [Key1] AND [Key2] = @p8)); " +
+            "UPDATE [Items] SET [Active] = @p0, [Key1] = @p1, [Key2] = @p2, [Key3] = @p3, [OrderNo] = @p4, [ParentId] = @p5, [Status] = @p6, [Details_City] = @p7, [Details_Street] = @p8, [Details_Zone] = @p9 " +
+            "WHERE ([Id] = @p10 AND (@p11 = [Key1] AND [Key2] = @p12)); " +
             "SET @rc0 = @@ROWCOUNT; " +
             "SELECT @rc0 AS Op0;",
             rightGroupedSql);
 
         var rightGrouped = Harness.Params(rightGroupedParameters);
-        Assert.Equal(5, rightGrouped["@p6"]);
-        Assert.Equal("a", rightGrouped["@p7"]);
-        Assert.Equal(1, rightGrouped["@p8"]);
+        Assert.Equal(5, rightGrouped["@p10"]);
+        Assert.Equal("a", rightGrouped["@p11"]);
+        Assert.Equal(1, rightGrouped["@p12"]);
 
         var (leftGroupedSql, _) = Harness.GenerateSingle(b => b.Update<Item>(
             [row],
@@ -132,8 +168,8 @@ public class MixedAndEntityRowTests
 
         Assert.Equal(
             "DECLARE @rc0 int; " +
-            "UPDATE [Items] SET [Active] = @p0, [Key1] = @p1, [Key2] = @p2, [Key3] = @p3, [ParentId] = @p4, [Status] = @p5 " +
-            "WHERE (([Id] = @p6 AND @p7 = [Key1]) AND [Key2] = @p8); " +
+            "UPDATE [Items] SET [Active] = @p0, [Key1] = @p1, [Key2] = @p2, [Key3] = @p3, [OrderNo] = @p4, [ParentId] = @p5, [Status] = @p6, [Details_City] = @p7, [Details_Street] = @p8, [Details_Zone] = @p9 " +
+            "WHERE (([Id] = @p10 AND @p11 = [Key1]) AND [Key2] = @p12); " +
             "SET @rc0 = @@ROWCOUNT; " +
             "SELECT @rc0 AS Op0;",
             leftGroupedSql);
@@ -160,14 +196,13 @@ public class MixedAndEntityRowTests
 
         Assert.Equal(
             "DECLARE @rc0 int; " +
-            "UPDATE [Items] SET [Active] = @p0, [Key1] = @p1, [Key2] = @p2, [Key3] = @p3, [ParentId] = @p4, [Status] = @p5 " +
-            "WHERE ([Id] = @p6 AND [ParentId] IS NULL); " +
+            "UPDATE [Items] SET [Active] = @p0, [Key1] = @p1, [Key2] = @p2, [Key3] = @p3, [OrderNo] = @p4, [ParentId] = @p5, [Status] = @p6, [Details_City] = @p7, [Details_Street] = @p8, [Details_Zone] = @p9 " +
+            "WHERE ([Id] = @p10 AND [ParentId] IS NULL); " +
             "SET @rc0 = @@ROWCOUNT; " +
             "SELECT @rc0 AS Op0;",
             sql);
-        Assert.Equal(7, parameters.Count);
-        Assert.Equal(5, Harness.Params(parameters)["@p6"]);
-        Assert.DoesNotContain(parameters, parameter => parameter.Name == "@p7");
+        Assert.Equal(11, parameters.Count);
+        Assert.Equal(5, Harness.Params(parameters)["@p10"]);
     }
 
     [Fact]
@@ -191,15 +226,15 @@ public class MixedAndEntityRowTests
 
         Assert.Equal(
             "DECLARE @rc0 int; " +
-            "UPDATE [Items] SET [Active] = @p0, [Key1] = @p1, [Key2] = @p2, [Key3] = @p3, [ParentId] = @p4, [Status] = @p5 " +
-            "WHERE ([Id] = @p6 AND [Key2] > @p7); " +
+            "UPDATE [Items] SET [Active] = @p0, [Key1] = @p1, [Key2] = @p2, [Key3] = @p3, [OrderNo] = @p4, [ParentId] = @p5, [Status] = @p6, [Details_City] = @p7, [Details_Street] = @p8, [Details_Zone] = @p9 " +
+            "WHERE ([Id] = @p10 AND [Key2] > @p11); " +
             "SET @rc0 = @@ROWCOUNT; " +
             "SELECT @rc0 AS Op0;",
             sql);
 
         var p = Harness.Params(parameters);
-        Assert.Equal(5, p["@p6"]);
-        Assert.Equal(1, p["@p7"]);
+        Assert.Equal(5, p["@p10"]);
+        Assert.Equal(1, p["@p11"]);
     }
 
     [Fact]
@@ -213,14 +248,14 @@ public class MixedAndEntityRowTests
 
         Assert.Equal(
             "DECLARE @rc0 int; " +
-            "UPDATE [Customers] SET [Active] = @p0, [Code] = @p1, [Name] = @p2 WHERE ([Code] = @p3 OR [Name] = @p4); " +
+            "UPDATE [Customers] SET [Active] = @p0, [Code] = @p1, [Name] = @p2, [Profile_DisplayName] = @p3, [Profile_VerifiedAt] = @p4 WHERE ([Code] = @p5 OR [Name] = @p6); " +
             "SET @rc0 = @@ROWCOUNT; " +
             "SELECT @rc0 AS Op0;",
             sql);
 
         var p = Harness.Params(parameters);
-        Assert.Equal("A", p["@p3"]);
-        Assert.Equal("X", p["@p4"]);
+        Assert.Equal("A", p["@p5"]);
+        Assert.Equal("X", p["@p6"]);
     }
 
     [Fact]

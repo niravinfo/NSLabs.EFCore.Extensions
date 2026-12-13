@@ -120,6 +120,8 @@ public class SqliteUpsertExecutionTests : SqliteTestBase
     {
         await using (var ctx = Fixture.CreateContext())
         {
+            // Items first: leftover Item.OrderNo rows from earlier tests would FK-fail the Orders delete.
+            await ctx.Items.ExecuteDeleteAsync();
             await ctx.Orders.ExecuteDeleteAsync();
             ctx.Orders.Add(new Order { OrderNo = "O-100", Amount = 10m, Status = OrderStatus.Pending });
             await ctx.SaveChangesAsync();

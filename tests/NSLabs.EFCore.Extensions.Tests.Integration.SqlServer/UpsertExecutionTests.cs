@@ -15,8 +15,8 @@ public class UpsertExecutionTests(SqlServerFixture fixture) : SqlServerTestBase(
                 .MatchOn(x => x.Code)
                 .Insert(new[]
                 {
-                    new Customer { Code = "UP-9501", Name = "Inserted", Active = true },
-                    new Customer { Code = "UP-9502", Name = "InsertedToo", Active = false }
+                    new Customer { Code = "UP-9501", Name = "Inserted", Active = true, Profile = SeedProfiles.Valid },
+                    new Customer { Code = "UP-9502", Name = "InsertedToo", Active = false, Profile = SeedProfiles.Valid }
                 })));
 
         Assert.Equal(2, result.TotalRowsAffected);
@@ -51,7 +51,7 @@ public class UpsertExecutionTests(SqlServerFixture fixture) : SqlServerTestBase(
             var result = await context.Customers.BulkUpsertAsync(b => b
                 .Add(u => u
                     .MatchOn(x => x.Code)
-                    .Insert(new Customer { Code = "UP-9510", Name = "Renamed", Active = false })));
+                    .Insert(new Customer { Code = "UP-9510", Name = "Renamed", Active = false, Profile = SeedProfiles.Valid })));
 
             Assert.Equal(1, result.TotalRowsAffected);
         }
@@ -81,8 +81,8 @@ public class UpsertExecutionTests(SqlServerFixture fixture) : SqlServerTestBase(
                     .MatchOn(x => x.Code)
                     .Insert(new[]
                     {
-                        new Customer { Code = existingCode, Name = "After", Active = false },
-                        new Customer { Code = "UP-9521", Name = "BrandNew", Active = true }
+                        new Customer { Code = existingCode, Name = "After", Active = false, Profile = SeedProfiles.Valid },
+                        new Customer { Code = "UP-9521", Name = "BrandNew", Active = true, Profile = SeedProfiles.Valid }
                     })));
 
             Assert.Equal(2, result.TotalRowsAffected);
@@ -157,11 +157,11 @@ public class UpsertExecutionTests(SqlServerFixture fixture) : SqlServerTestBase(
                 b.Add(op => op
                     .MatchOn(x => x.Code)
                     .UpdateWhen(x => !x.Active)
-                    .Insert(new Customer { Code = guardedCode, Name = "Overwritten" }));
+                    .Insert(new Customer { Code = guardedCode, Name = "Overwritten", Profile = SeedProfiles.Valid }));
                 b.Add(op => op
                     .MatchOn(x => x.Code)
                     .UpdateWhen(x => !x.Active)
-                    .Insert(new Customer { Code = "UP-9531", Name = "FreshRow" }));
+                    .Insert(new Customer { Code = "UP-9531", Name = "FreshRow", Profile = SeedProfiles.Valid }));
             });
 
             Assert.Equal(1, result.TotalRowsAffected);
@@ -195,7 +195,7 @@ public class UpsertExecutionTests(SqlServerFixture fixture) : SqlServerTestBase(
                 .Add(u => u
                     .MatchOn(x => x.Code)
                     .Update(x => x.Active, false)
-                    .Insert(new Customer { Code = code, Name = "IgnoredOnMatch" })));
+                    .Insert(new Customer { Code = code, Name = "IgnoredOnMatch", Profile = SeedProfiles.Valid })));
 
             Assert.Equal(1, result.TotalRowsAffected);
         }
@@ -224,7 +224,7 @@ public class UpsertExecutionTests(SqlServerFixture fixture) : SqlServerTestBase(
                 b.Update<Item>(op => op.Where(x => x.Key1 == "legacy").Set(x => x.Key3, 77));
                 b.Upsert<Customer>(u => u
                     .MatchOn(x => x.Code)
-                    .Insert(new Customer { Code = "UP-9601", Name = "FromMixedBatch", Active = true }));
+                    .Insert(new Customer { Code = "UP-9601", Name = "FromMixedBatch", Active = true, Profile = SeedProfiles.Valid }));
                 b.Delete<Item>(op => op.Where(x => x.Id == 9600));
             });
 

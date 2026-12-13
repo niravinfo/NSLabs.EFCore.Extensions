@@ -20,7 +20,7 @@ docker compose -f samples/NSLabs.EFCore.Extensions.Samples.SqlServer/docker-comp
 ```
 samples/
   README.md
-  NSLabs.EFCore.Extensions.Samples.Shared/    # Shared domain (Product/Customer/Order/DailyArticleViews/EnergyReading) + Scenarios
+  NSLabs.EFCore.Extensions.Samples.Shared/    # Shared domain (Product/Customer/Order/DailyArticleViews/EnergyReading/Warehouse) + Scenarios
     Models/ Data/ Scenarios/
   NSLabs.EFCore.Extensions.Samples.SqlServer/ # Minimal host: Program.cs + appsettings.json (UseSqlServer)
     Dockerfile                                # Multi-stage build
@@ -31,7 +31,7 @@ samples/
 ```
 
 ### NSLabs.EFCore.Extensions.Samples.Shared
-Provider-agnostic scenarios (Basic/Advanced/Transaction/RealWorld/TableApiAndOptions) run in isolation through `DatabaseHelper.ClearAllAsync`, which takes `SampleDbContext` and `ILogger` and references neither `UseSqlServer` nor `UseSqlite`. Every provider host reuses them.
+Provider-agnostic scenarios (Basic/Advanced/Transaction/RealWorld/TableApiAndOptions/NestedShapes) run in isolation through `DatabaseHelper.ClearAllAsync`, which takes `SampleDbContext` and `ILogger` and references neither `UseSqlServer` nor `UseSqlite`. Every provider host reuses them.
 
 ### NSLabs.EFCore.Extensions.Samples.SqlServer
 Minimal console host for SQL Server:
@@ -68,6 +68,8 @@ Minimal console host for SQL Server:
    - Smart meter sync (upsert batch)
 
 5. Table API and Options (chunking, ThrowIfZeroAffected, CreateBulkBatch)
+
+6. Nested Shape Examples (computed Set through FK navigations, flattened complex type members, and JSON-mapped owned documents)
 
 ## Requirements
 
@@ -134,7 +136,7 @@ ConnectionStrings__DefaultConnection="Server=YOUR_SERVER;Database=NSLabsSample;.
 
 - SQL Server host: `NSLabs.EFCore.Extensions.Samples.SqlServer/Program.cs`
 - SQLite host: `NSLabs.EFCore.Extensions.Samples.Sqlite/Program.cs`
-- Shared scenarios: `NSLabs.EFCore.Extensions.Samples.Shared/Scenarios/`
+- Shared scenarios: `NSLabs.EFCore.Extensions.Samples.Shared/Scenarios/` (nested computed SET shapes live in `NestedShapesExamples.cs`)
 - Docker files: `samples/NSLabs.EFCore.Extensions.Samples.SqlServer/Dockerfile`, `docker-compose.yml` and `.dockerignore`, all in the SQL Server folder
 - Main library README: [../README.md](../README.md)
 - Design document: [../docs/DESIGN.md](../docs/DESIGN.md)

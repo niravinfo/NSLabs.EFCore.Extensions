@@ -58,6 +58,9 @@ try
     db.ChangeTracker.Clear();
     
     await TableApiAndOptionsExamples.RunAllAsync(db, logger);
+    db.ChangeTracker.Clear();
+
+    await NestedShapesExamples.RunAllAsync(db, logger);
 
     logger.LogInformation("All examples completed successfully");
     return 0;

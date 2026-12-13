@@ -122,13 +122,13 @@ public class NpgsqlUpdateGoldenSqlTests
             (matchRow, x) => x.Code == matchRow.Code && (matchRow.Name == x.Name && x.Active == matchRow.Active)));
 
         Assert.Equal(
-            "UPDATE \"Customers\" SET \"Active\" = @p0, \"Code\" = @p1, \"Name\" = @p2 " +
-            "WHERE (\"Code\" = @p3 AND (@p4 = \"Name\" AND \"Active\" = @p5));",
+            "UPDATE \"Customers\" SET \"Active\" = @p0, \"Code\" = @p1, \"Name\" = @p2, \"Profile_DisplayName\" = @p3, \"Profile_VerifiedAt\" = @p4 " +
+            "WHERE (\"Code\" = @p5 AND (@p6 = \"Name\" AND \"Active\" = @p7));",
             sql);
 
         var p = NpgsqlHarness.Params(parameters);
-        Assert.Equal("A", p["@p3"]);
-        Assert.Equal("X", p["@p4"]);
-        Assert.Equal(true, p["@p5"]);
+        Assert.Equal("A", p["@p5"]);
+        Assert.Equal("X", p["@p6"]);
+        Assert.Equal(true, p["@p7"]);
     }
 }

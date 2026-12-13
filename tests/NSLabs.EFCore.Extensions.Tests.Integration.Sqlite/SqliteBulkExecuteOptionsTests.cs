@@ -22,7 +22,8 @@ public class SqliteBulkExecuteOptionsTests : SqliteTestBase
         await ctx.Items.ExecuteDeleteAsync();
         foreach (var (id, key1) in rows)
         {
-            ctx.Items.Add(new Item { Id = id, Key1 = key1, Key2 = 0, Key3 = 0 });
+            // Key2 = id keeps tracked seeds alternate-key unique (Task 1's {Key1, Key2} alternate key).
+            ctx.Items.Add(new Item { Id = id, Key1 = key1, Key2 = id, Key3 = 0 });
         }
 
         await ctx.SaveChangesAsync();

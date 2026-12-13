@@ -23,6 +23,8 @@ public static class DatabaseHelper
             await db.Database.ExecuteSqlRawAsync("DELETE FROM [Products]", cancellationToken);
             await db.Database.ExecuteSqlRawAsync("DELETE FROM [DailyArticleViews]", cancellationToken);
             await db.Database.ExecuteSqlRawAsync("DELETE FROM [EnergyReadings]", cancellationToken);
+            await db.Database.ExecuteSqlRawAsync("DELETE FROM [Warehouses]", cancellationToken);
+            await db.Database.ExecuteSqlRawAsync("DELETE FROM [Managers]", cancellationToken);
 
             // Identity reseed (SQL Server only; skipped on SQLite/other providers to avoid log noise)
             if (db.Database.ProviderName == "Microsoft.EntityFrameworkCore.SqlServer")
@@ -32,6 +34,8 @@ public static class DatabaseHelper
                 try { await db.Database.ExecuteSqlRawAsync("DBCC CHECKIDENT ('[Orders]', RESEED, 0)", cancellationToken); } catch { }
                 try { await db.Database.ExecuteSqlRawAsync("DBCC CHECKIDENT ('[OrderItems]', RESEED, 0)", cancellationToken); } catch { }
                 try { await db.Database.ExecuteSqlRawAsync("DBCC CHECKIDENT ('[InventoryLogs]', RESEED, 0)", cancellationToken); } catch { }
+                try { await db.Database.ExecuteSqlRawAsync("DBCC CHECKIDENT ('[Warehouses]', RESEED, 0)", cancellationToken); } catch { }
+                try { await db.Database.ExecuteSqlRawAsync("DBCC CHECKIDENT ('[Managers]', RESEED, 0)", cancellationToken); } catch { }
             }
 
             db.ChangeTracker.Clear();

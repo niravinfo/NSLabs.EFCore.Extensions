@@ -91,7 +91,9 @@ public class SqlitePredicateTranslationExecutionTests : SqliteTestBase
         await using (var ctx = Fixture.CreateContext())
         {
             await ctx.Items.ExecuteDeleteAsync();
-            ctx.Items.Add(new Item { Id = 9741, Active = true, Key2 = 0 });
+            // Alternate-key-unique seeds (Task 1's {Key1, Key2} alternate key); Key2=0 must
+            // survive on 9742, whose untouched Key2 is asserted below.
+            ctx.Items.Add(new Item { Id = 9741, Active = true, Key2 = 1 });
             ctx.Items.Add(new Item { Id = 9742, Active = false, Key2 = 0 });
             await ctx.SaveChangesAsync();
         }

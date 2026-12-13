@@ -62,6 +62,31 @@ internal sealed class SqlNullCheckNode(IProperty property, bool isNotNull) : Sql
     public IProperty Property { get; } = property;
 
     public bool IsNotNull { get; } = isNotNull;
+
+    /// <summary>
+    /// When set, the IS [NOT] NULL applies to this JSON read expression (SQL JSON
+    /// semantics: a NULL container or a path miss both read NULL) instead of a
+    /// column; <see cref="Property"/> is then unused. Produced by the translators'
+    /// == null / != null handling over <see cref="SqlJsonValueNode"/> operands,
+    /// where EF's translation is IS [NOT] NULL, never a bare = NULL comparison.
+    /// </summary>
+    public SqlJsonValueNode? JsonValue { get; init; }
+
+    public static SqlNullCheckNode Json(SqlJsonValueNode json, bool isNotNull)
+        => new(null!, isNotNull) { JsonValue = json };
+
+    /// <summary>
+    /// When set, the IS [NOT] NULL applies to this navigation subquery (a scalar
+    /// read through a reference navigation reads NULL when no related row matches)
+    /// instead of a column; <see cref="Property"/> is then unused. Produced by the
+    /// SET translator's == null / != null handling over
+    /// <see cref="SqlNavigationNode"/> operands, where a bare = @null comparison
+    /// over the subquery would be UNKNOWN for every row.
+    /// </summary>
+    public SqlNavigationNode? Navigation { get; init; }
+
+    public static SqlNullCheckNode ForNavigation(SqlNavigationNode navigation, bool isNotNull)
+        => new(null!, isNotNull) { Navigation = navigation };
 }
 
 internal sealed class SqlUnaryNode(SqlUnaryOperator op, SqlNode inner) : SqlNode
@@ -127,4 +152,49 @@ internal sealed class SqlIsEmptyNode(IProperty property, bool negated = false) :
     public IProperty Property { get; } = property;
 
     public bool Negated { get; } = negated;
+}
+
+/// <summary>
+/// A reference navigation hop in a computed SET expression, emitted as a correlated
+/// scalar subquery: (SELECT [n{k}].&lt;inner&gt; FROM &lt;related table&gt; AS [n{k}]
+/// WHERE &lt;join pairs&gt;). <paramref name="inner"/> is the terminal scalar column on the
+/// related entity (or another <see cref="SqlNavigationNode"/> for multi-hop chains),
+/// so json/method wrappers compose around it as ordinary nodes.
+/// </summary>
+internal sealed class SqlNavigationNode(
+    INavigation navigation,
+    bool foreignKeyOnOuter,
+    SqlNode inner) : SqlNode
+{
+    public INavigation Navigation { get; } = navigation;
+
+    /// <summary>
+    /// True when the declaring side of the navigation's foreign key is the outer side
+    /// (the table the subquery correlates to). Inner join columns are then the principal
+    /// key properties; outer are the foreign key properties, and vice versa.
+    /// </summary>
+    public bool ForeignKeyOnOuter { get; } = foreignKeyOnOuter;
+
+    public SqlNode Inner { get; } = inner;
+
+    public IEntityType RelatedEntityType => Navigation.TargetEntityType;
+}
+
+/// <summary>
+/// A scalar read from a JSON-mapped container column, emitted per provider as its
+/// path function, e.g. JSON_VALUE([Contact], '$.City') on SQL Server. Metadata
+/// spike (EF 10.0.15 / 11.0.0): EF's owned-ToJson mapping puts the container column
+/// on the owner table WITHOUT materializing an IProperty for it, so the node holds
+/// the resolved container column NAME together with the terminal scalar property
+/// (for store typing; a non-string scalar is CAST at emission, matching EF's own
+/// translation). The path is container-relative. Costs 0 parameters: the node is
+/// a pure metadata read, values never live inside it.
+/// </summary>
+internal sealed class SqlJsonValueNode(string containerColumnName, string jsonPath, IProperty scalarProperty) : SqlNode
+{
+    public string ContainerColumnName { get; } = containerColumnName;
+
+    public string JsonPath { get; } = jsonPath;
+
+    public IProperty ScalarProperty { get; } = scalarProperty;
 }

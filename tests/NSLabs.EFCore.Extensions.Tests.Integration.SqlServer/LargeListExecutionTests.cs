@@ -19,7 +19,8 @@ public class LargeListExecutionTests : SqlServerTestBase
         await using (var context = Fixture.CreateContext())
         {
             await context.Items.Where(x => x.Id >= baseId && x.Id < baseId + 6000).ExecuteDeleteAsync();
-            context.Items.AddRange(ids.Select(id => new Item { Id = id, Key1 = "before", Key2 = 0 }));
+            // Key2 = id keeps tracked seeds alternate-key unique (Task 1's {Key1, Key2} alternate key).
+            context.Items.AddRange(ids.Select(id => new Item { Id = id, Key1 = "before", Key2 = id }));
             await context.SaveChangesAsync();
         }
 
@@ -53,6 +54,7 @@ public class LargeListExecutionTests : SqlServerTestBase
             {
                 Id = i,
                 Key1 = "n",
+                Key2 = i, // alternate-key-unique (Task 1's {Key1, Key2} alternate key)
                 ParentId = i is 40001 or 40002 ? 40001 : i == 40003 ? 99999 : null
             }));
             await context.SaveChangesAsync();
@@ -86,7 +88,8 @@ public class LargeListExecutionTests : SqlServerTestBase
         await using (var context = Fixture.CreateContext())
         {
             await context.Items.Where(x => x.Id >= baseId && x.Id < baseId + 5).ExecuteDeleteAsync();
-            context.Items.AddRange(Enumerable.Range(baseId, 5).Select(i => new Item { Id = i, Key1 = "n" }));
+            // Key2 = i keeps tracked seeds alternate-key unique (Task 1's {Key1, Key2} alternate key).
+            context.Items.AddRange(Enumerable.Range(baseId, 5).Select(i => new Item { Id = i, Key1 = "n", Key2 = i }));
             await context.SaveChangesAsync();
         }
 

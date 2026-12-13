@@ -80,6 +80,24 @@ public class ValidationTests
     }
 
     [Fact]
+    public void Upsert_duplicate_json_path_message_names_update_not_set()
+    {
+        using var context = CreateContext();
+        var batch = new BulkBatch(context);
+
+        // The tracker is told the API verb ("Update" for upsert matched updates);
+        // the JSON container/path duplicate messages must honor it instead of
+        // always saying Set(...).
+        var ex = Assert.Throws<InvalidOperationException>(() => batch.Upsert<Customer>(u => u
+            .MatchOn(x => x.Id)
+            .Update(x => x.Contact.City, "first")
+            .Update(x => x.Contact!.City, "second")
+            .Insert(new Customer { Id = 1, Code = "C1", Name = "N" })));
+
+        Assert.Contains("single Update(...) per path", ex.Message);
+    }
+
+    [Fact]
     public async Task Duplicate_key_validation_runs_before_provider_or_database_access()
     {
         using var context = CreateContext();

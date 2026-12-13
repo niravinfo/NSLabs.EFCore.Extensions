@@ -41,8 +41,8 @@ public class ComputedSetV2ExecutionTests : SqlServerTestBase
         const int idLow = 20103;
         await using (var seed = Fixture.CreateContext())
         {
-            seed.Items.Add(new Item { Id = idUp, Key1 = "hello" });
-            seed.Items.Add(new Item { Id = idLow, Key1 = "HELLO" });
+            seed.Items.Add(new Item { Id = idUp, Key1 = "hello", Key2 = idUp });
+            seed.Items.Add(new Item { Id = idLow, Key1 = "HELLO", Key2 = idLow });
             await seed.SaveChangesAsync();
         }
 
@@ -69,9 +69,9 @@ public class ComputedSetV2ExecutionTests : SqlServerTestBase
         const int idRTrim = 20106;
         await using (var seed = Fixture.CreateContext())
         {
-            seed.Items.Add(new Item { Id = idTrim, Key1 = "  hello  " });
-            seed.Items.Add(new Item { Id = idLTrim, Key1 = "  hello  " });
-            seed.Items.Add(new Item { Id = idRTrim, Key1 = "  hello  " });
+            seed.Items.Add(new Item { Id = idTrim, Key1 = "  hello  ", Key2 = idTrim });
+            seed.Items.Add(new Item { Id = idLTrim, Key1 = "  hello  ", Key2 = idLTrim });
+            seed.Items.Add(new Item { Id = idRTrim, Key1 = "  hello  ", Key2 = idRTrim });
             await seed.SaveChangesAsync();
         }
 
@@ -98,7 +98,7 @@ public class ComputedSetV2ExecutionTests : SqlServerTestBase
         const int id = 20107;
         await using (var seed = Fixture.CreateContext())
         {
-            seed.Items.Add(new Item { Id = id, Key1 = "BaseSuffix" });
+            seed.Items.Add(new Item { Id = id, Key1 = "BaseSuffix", Key2 = id });
             await seed.SaveChangesAsync();
         }
 
@@ -115,7 +115,7 @@ public class ComputedSetV2ExecutionTests : SqlServerTestBase
         const int id2 = 20108;
         await using (var seed2 = Fixture.CreateContext())
         {
-            seed2.Items.Add(new Item { Id = id2, Key1 = "BaseSuffix" });
+            seed2.Items.Add(new Item { Id = id2, Key1 = "BaseSuffix", Key2 = id2 });
             await seed2.SaveChangesAsync();
         }
         int start = 4;
@@ -157,8 +157,8 @@ public class ComputedSetV2ExecutionTests : SqlServerTestBase
         const int idLen = 20111;
         await using (var seed = Fixture.CreateContext())
         {
-            seed.Items.Add(new Item { Id = idConcat, Key1 = "Base" });
-            seed.Items.Add(new Item { Id = idLen, Key1 = "Hello", Key2 = 0 });
+            seed.Items.Add(new Item { Id = idConcat, Key1 = "Base", Key2 = idConcat });
+            seed.Items.Add(new Item { Id = idLen, Key1 = "Hello", Key2 = idLen });
             await seed.SaveChangesAsync();
         }
 
@@ -184,8 +184,8 @@ public class ComputedSetV2ExecutionTests : SqlServerTestBase
         const int idNotNull = 20113;
         await using (var seed = Fixture.CreateContext())
         {
-            seed.Items.Add(new Item { Id = idNull, Key2 = 0, ParentId = null });
-            seed.Items.Add(new Item { Id = idNotNull, Key2 = 0, ParentId = 7 });
+            seed.Items.Add(new Item { Id = idNull, Key1 = "v2-coalesce-null", Key2 = idNull, ParentId = null });
+            seed.Items.Add(new Item { Id = idNotNull, Key1 = "v2-coalesce-notnull", Key2 = idNotNull, ParentId = 7 });
             await seed.SaveChangesAsync();
         }
 
@@ -211,8 +211,8 @@ public class ComputedSetV2ExecutionTests : SqlServerTestBase
         const int idHigh = 20115;
         await using (var seed = Fixture.CreateContext())
         {
-            seed.Items.Add(new Item { Id = idLow, Key2 = 5 });
-            seed.Items.Add(new Item { Id = idHigh, Key2 = 20 });
+            seed.Items.Add(new Item { Id = idLow, Key1 = "v2-cond-low", Key2 = 5 });
+            seed.Items.Add(new Item { Id = idHigh, Key1 = "v2-cond-high", Key2 = 20 });
             await seed.SaveChangesAsync();
         }
 
@@ -238,8 +238,8 @@ public class ComputedSetV2ExecutionTests : SqlServerTestBase
         const int idNotNull = 20117;
         await using (var seed = Fixture.CreateContext())
         {
-            seed.Items.Add(new Item { Id = idNull, Key2 = 10, ParentId = null });
-            seed.Items.Add(new Item { Id = idNotNull, Key2 = 10, ParentId = 5 });
+            seed.Items.Add(new Item { Id = idNull, Key1 = "v2-cn-null", Key2 = 10, ParentId = null });
+            seed.Items.Add(new Item { Id = idNotNull, Key1 = "v2-cn-notnull", Key2 = 10, ParentId = 5 });
             await seed.SaveChangesAsync();
         }
 
@@ -266,9 +266,9 @@ public class ComputedSetV2ExecutionTests : SqlServerTestBase
         const int id3 = 20120; // Active false, Key2 5 -> !Active true -> +10
         await using (var seed = Fixture.CreateContext())
         {
-            seed.Items.Add(new Item { Id = id1, Active = true, Key2 = 20 });
-            seed.Items.Add(new Item { Id = id2, Active = false, Key2 = 20 });
-            seed.Items.Add(new Item { Id = id3, Active = false, Key2 = 5 });
+            seed.Items.Add(new Item { Id = id1, Key1 = "v2-bool-1", Active = true, Key2 = 20 });
+            seed.Items.Add(new Item { Id = id2, Key1 = "v2-bool-2", Active = false, Key2 = 20 });
+            seed.Items.Add(new Item { Id = id3, Key1 = "v2-bool-3", Active = false, Key2 = 5 });
             await seed.SaveChangesAsync();
         }
 
@@ -296,8 +296,8 @@ public class ComputedSetV2ExecutionTests : SqlServerTestBase
         const int idInactive = 20122;
         await using (var seed = Fixture.CreateContext())
         {
-            seed.Items.Add(new Item { Id = idActive, Key1 = "Base", Active = true });
-            seed.Items.Add(new Item { Id = idInactive, Key1 = "Base", Active = false });
+            seed.Items.Add(new Item { Id = idActive, Key1 = "Base", Active = true, Key2 = idActive });
+            seed.Items.Add(new Item { Id = idInactive, Key1 = "Base", Active = false, Key2 = idInactive });
             await seed.SaveChangesAsync();
         }
 
@@ -322,7 +322,7 @@ public class ComputedSetV2ExecutionTests : SqlServerTestBase
         const int id = 20123;
         await using (var seed = Fixture.CreateContext())
         {
-            seed.Items.Add(new Item { Id = id, Key2 = 10, Key3 = 3 });
+            seed.Items.Add(new Item { Id = id, Key1 = "v2-arith", Key2 = 10, Key3 = 3 });
             await seed.SaveChangesAsync();
         }
 
@@ -349,7 +349,7 @@ public class ComputedSetV2ExecutionTests : SqlServerTestBase
         const string orderNoRound = "COMP-MATH-3";
         await using (var seed = Fixture.CreateContext())
         {
-            seed.Items.Add(new Item { Id = idAbs, Key2 = -5 });
+            seed.Items.Add(new Item { Id = idAbs, Key1 = "v2-abs", Key2 = -5 });
             seed.Orders.Add(new Order { OrderNo = orderNoCeil, Amount = 10.2m });
             seed.Orders.Add(new Order { OrderNo = orderNoFloor, Amount = 10.8m });
             seed.Orders.Add(new Order { OrderNo = orderNoRound, Amount = 10.5m });
@@ -390,7 +390,7 @@ public class ComputedSetV2ExecutionTests : SqlServerTestBase
             var result = await context.Customers.BulkUpsertAsync(b => b
                 .Add(u => u.MatchOn(x => x.Code)
                     .Update(x => x.Name, x => x.Name + "_upd")
-                    .Insert(new Customer { Code = codeExisting, Name = "Ignored" })));
+                    .Insert(new Customer { Code = codeExisting, Name = "Ignored", Profile = SeedProfiles.Valid })));
             Assert.Equal(1, result.TotalRowsAffected);
         }
 
@@ -450,7 +450,7 @@ public class ComputedSetV2ExecutionTests : SqlServerTestBase
             await context.Customers.BulkUpsertAsync(b => b
                 .Add(u => u.MatchOn(x => x.Code)
                     .Update(x => x.Name, x => x.Active ? x.Name + "_a" : x.Name + "_b")
-                    .Insert(new Customer { Code = code, Name = "Ignored" })));
+                    .Insert(new Customer { Code = code, Name = "Ignored", Profile = SeedProfiles.Valid })));
         }
 
         await using var verify = Fixture.CreateContext();

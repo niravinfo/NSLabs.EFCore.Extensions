@@ -93,8 +93,9 @@ public class SqliteUpdateExecutionTests : SqliteTestBase
         await using (var ctx = Fixture.CreateContext())
         {
             await ctx.Items.ExecuteDeleteAsync();
+            // Alternate-key-unique seeds (Task 1 added the {Key1, Key2} alternate key).
             ctx.Items.Add(new Item { Id = 9201, Key1 = "a", Key2 = 0 });
-            ctx.Items.Add(new Item { Id = 9202, Key1 = "a", Key2 = 0 });
+            ctx.Items.Add(new Item { Id = 9202, Key1 = "a", Key2 = 7 });
             await ctx.SaveChangesAsync();
         }
 
@@ -108,7 +109,7 @@ public class SqliteUpdateExecutionTests : SqliteTestBase
         await using var verify = Fixture.CreateContext();
         var items = await verify.Items.AsNoTracking().OrderBy(x => x.Id).ToListAsync();
         Assert.Equal(5, items[0].Key2);
-        Assert.Equal(0, items[1].Key2);
+        Assert.Equal(7, items[1].Key2);
     }
 
     [Fact]
@@ -118,7 +119,9 @@ public class SqliteUpdateExecutionTests : SqliteTestBase
         await using (var ctx = Fixture.CreateContext())
         {
             await ctx.Items.ExecuteDeleteAsync();
-            foreach (var id in ids) ctx.Items.Add(new Item { Id = id, Key1 = "orig" });
+            // Task 1 added the {Key1, Key2} alternate key (CustomerComp principal); tracked
+            // seeds must be alternate-key unique.
+            foreach (var id in ids) ctx.Items.Add(new Item { Id = id, Key1 = "orig", Key2 = id });
             await ctx.SaveChangesAsync();
         }
 

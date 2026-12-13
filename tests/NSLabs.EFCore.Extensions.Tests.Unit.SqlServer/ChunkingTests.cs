@@ -1,3 +1,5 @@
+using NSLabs.EFCore.Extensions.Internal;
+
 namespace NSLabs.EFCore.Extensions.Tests.Unit.SqlServer;
 
 public class ChunkingTests
@@ -77,14 +79,15 @@ public class ChunkingTests
                 })),
             new BulkExecuteOptions { MaxParametersPerCommand = 8 });
 
-        Assert.Equal(2, chunks.Count);
+        // F1 fix: 5 params per row (Code, Name, Active + flattened Profile columns) -
+        // budget 8 fits one row per chunk, so three chunks.
+        Assert.Equal(3, chunks.Count);
 
-        // 3 params per row: two rows (6) fit in budget, the third spills to a second chunk.
         Assert.Equal([0], chunks[0].OperationIndices);
-        Assert.Contains("(VALUES (@p0, @p1, @p2), (@p3, @p4, @p5))", chunks[0].CommandText);
+        Assert.Contains("(VALUES (@p0, @p1, @p2, @p3, @p4))", chunks[0].CommandText);
 
         Assert.Equal([0], chunks[1].OperationIndices);
-        Assert.Contains("(VALUES (@p0, @p1, @p2))", chunks[1].CommandText);
+        Assert.Contains("(VALUES (@p0, @p1, @p2, @p3, @p4))", chunks[1].CommandText);
         Assert.DoesNotContain("@rc0 AS Op0, @rc0", chunks[1].CommandText);
     }
 
@@ -169,5 +172,19 @@ public class ChunkingTests
         Assert.True(chunks.Count >= 1);
         Assert.True(chunks.Sum(c => c.Parameters.Count) > 100);
         Assert.All(chunks, c => Assert.NotEmpty(c.CommandText));
+    }
+
+    // Fix-round-1 coverage: every node type reachable from SET-RHS translation must be
+    // enumerated explicitly by the parameter-counting walks; an unknown node throws
+    // instead of silently counting 0 (chunk planning could then disagree with emission).
+    private sealed class UnhandledNode : SqlNode;
+
+    [Fact]
+    public void Unhandled_node_type_throws_in_slow_count_instead_of_counting_zero()
+    {
+        var ex = Assert.Throws<NotSupportedException>(
+            () => LargeListHelper.SlowCountNode(new UnhandledNode()));
+
+        Assert.Contains("UnhandledNode", ex.Message);
     }
 }

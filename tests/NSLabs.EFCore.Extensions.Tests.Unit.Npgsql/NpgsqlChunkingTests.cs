@@ -40,8 +40,8 @@ public class NpgsqlChunkingTests
                 new Customer { Code = "C" }
             })), new BulkExecuteOptions { MaxParametersPerCommand = 6 });
 
-        // 3 cols per row, max 6 => 2 rows per chunk => 2 chunks (2+1)
-        Assert.Equal(2, chunks.Count);
+        // 5 cols per row (+ flattened Profile columns, F1 fix), max 6 => 1 row per chunk => 3 chunks
+        Assert.Equal(3, chunks.Count);
         Assert.All(chunks, c => Assert.True(c.Parameters.Count <= 6));
     }
 

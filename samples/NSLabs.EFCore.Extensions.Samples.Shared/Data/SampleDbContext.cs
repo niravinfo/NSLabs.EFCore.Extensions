@@ -24,6 +24,10 @@ public class SampleDbContext : DbContext
 
     public DbSet<EnergyReading> EnergyReadings => Set<EnergyReading>();
 
+    public DbSet<Manager> Managers => Set<Manager>();
+
+    public DbSet<Warehouse> Warehouses => Set<Warehouse>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         // Product configuration
@@ -107,6 +111,46 @@ public class SampleDbContext : DbContext
             entity.HasKey(e => e.Id);
             entity.Property(e => e.MeterId).HasMaxLength(50).IsRequired();
             entity.HasIndex(e => new { e.MeterId, e.Date }).IsUnique();
+        });
+
+        // Manager configuration
+        modelBuilder.Entity<Manager>(entity =>
+        {
+            entity.ToTable("Managers");
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.FullName).HasMaxLength(200).IsRequired();
+            entity.Property(e => e.Email).HasMaxLength(256).IsRequired();
+            entity.HasIndex(e => e.Email).IsUnique();
+        });
+
+        // Warehouse configuration: one entity carrying all three nested shapes.
+        // - Manager: FK reference navigation (correlated subquery in computed Set)
+        // - Details: complex type, flattened into Details_* columns
+        // - Contact: owned entity mapped to a JSON document column
+        modelBuilder.Entity<Warehouse>(entity =>
+        {
+            entity.ToTable("Warehouses");
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.Name).HasMaxLength(100).IsRequired();
+            entity.Property(e => e.Code).HasMaxLength(100).IsRequired();
+            entity.HasIndex(e => e.Name).IsUnique();
+
+            entity.HasOne(e => e.Manager)
+                .WithMany()
+                .HasForeignKey(e => e.ManagerId);
+
+            entity.ComplexProperty(e => e.Details, details =>
+            {
+                details.Property(d => d.City).HasMaxLength(100);
+                details.Property(d => d.Street).HasMaxLength(200);
+            });
+
+            entity.OwnsOne(e => e.Contact, contact =>
+            {
+                contact.ToJson();
+                contact.Property(c => c.Email).HasMaxLength(256);
+                contact.Property(c => c.City).HasMaxLength(100);
+            });
         });
     }
 }

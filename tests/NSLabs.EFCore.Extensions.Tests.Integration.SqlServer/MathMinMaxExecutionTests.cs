@@ -36,7 +36,7 @@ public class MathMinMaxExecutionTests : SqlServerTestBase
 
         await using (var seed = Fixture.CreateContext())
         {
-            seed.Items.Add(new Item { Id = id, Key2 = 50 });
+            seed.Items.Add(new Item { Id = id, Key1 = "mm-def", Key2 = 50 });
             await seed.SaveChangesAsync();
         }
 
@@ -70,8 +70,8 @@ public class MathMinMaxExecutionTests : SqlServerTestBase
         await using (var seed = Fixture.CreateContext())
         {
             await seed.Items.Where(x => x.Id == hitId || x.Id == missId).ExecuteDeleteAsync();
-            seed.Items.Add(new Item { Id = hitId, Key2 = 50 });
-            seed.Items.Add(new Item { Id = missId, Key2 = 5 });
+            seed.Items.Add(new Item { Id = hitId, Key1 = "mm-hit", Key2 = 50 });
+            seed.Items.Add(new Item { Id = missId, Key1 = "mm-miss", Key2 = 5 });
             await seed.SaveChangesAsync();
         }
 
@@ -97,7 +97,7 @@ public class MathMinMaxExecutionTests : SqlServerTestBase
         await using (var seed = Fixture.CreateContext())
         {
             await seed.Items.Where(x => x.Id == id).ExecuteDeleteAsync();
-            seed.Items.Add(new Item { Id = id, Key2 = 3 });
+            seed.Items.Add(new Item { Id = id, Key1 = "mm-floor", Key2 = 3 });
             await seed.SaveChangesAsync();
         }
 
@@ -215,7 +215,7 @@ public class MathMinMaxExecutionTests : SqlServerTestBase
         await using (var seed = Fixture.CreateContext())
         {
             await seed.Items.Where(x => x.Id == id).ExecuteDeleteAsync();
-            seed.Items.Add(new Item { Id = id, Key2 = 3 });
+            seed.Items.Add(new Item { Id = id, Key1 = "mm-max-upsert", Key2 = 3 });
             await seed.SaveChangesAsync();
         }
 

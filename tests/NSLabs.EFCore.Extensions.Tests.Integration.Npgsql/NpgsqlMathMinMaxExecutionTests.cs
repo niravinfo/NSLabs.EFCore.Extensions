@@ -60,6 +60,7 @@ public class NpgsqlMathMinMaxExecutionTests : NpgsqlTestBase
         decimal cap = 100m;
         await using (var ctx = Fixture.CreateContext())
         {
+            await ctx.Items.ExecuteDeleteAsync();
             await ctx.Orders.ExecuteDeleteAsync();
             ctx.Orders.Add(new Order { OrderNo = orderNo, Amount = 1000m, Status = OrderStatus.Pending });
             await ctx.SaveChangesAsync();
@@ -84,6 +85,7 @@ public class NpgsqlMathMinMaxExecutionTests : NpgsqlTestBase
         decimal divisor = 100m;
         await using (var ctx = Fixture.CreateContext())
         {
+            await ctx.Items.ExecuteDeleteAsync();
             await ctx.Orders.ExecuteDeleteAsync();
             ctx.Orders.Add(new Order { OrderNo = missNo, Amount = 1000m, Status = OrderStatus.Pending });
             ctx.Orders.Add(new Order { OrderNo = hitNo, Amount = 99999999m, Status = OrderStatus.Pending });
@@ -115,6 +117,7 @@ public class NpgsqlMathMinMaxExecutionTests : NpgsqlTestBase
         decimal divisor = 100m;
         await using (var ctx = Fixture.CreateContext())
         {
+            await ctx.Items.ExecuteDeleteAsync();
             await ctx.Orders.ExecuteDeleteAsync();
             ctx.Orders.Add(new Order { OrderNo = missNo, Amount = 1000m, Status = OrderStatus.Pending });
             ctx.Orders.Add(new Order { OrderNo = hitNo, Amount = 99999999m, Status = OrderStatus.Pending });
