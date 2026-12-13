@@ -66,13 +66,13 @@ public class SqliteComputedSetGoldenSqlTests
         Assert.Contains("ABS(\"Key2\")", sqlAbs);
 
         var (sqlCeil, _) = SqliteHarness.GenerateSingle(b => b.Update<Item>(op => op.Where(x => x.Id == 1).Set(x => x.Key2, x => (int)Math.Ceiling((double)x.Key2))));
-        Assert.Contains("CEIL(\"Key2\")", sqlCeil);
+        Assert.Contains("CEIL(CAST(\"Key2\" AS REAL))", sqlCeil);
 
         var (sqlFloor, _) = SqliteHarness.GenerateSingle(b => b.Update<Item>(op => op.Where(x => x.Id == 1).Set(x => x.Key2, x => (int)Math.Floor((double)x.Key2))));
-        Assert.Contains("FLOOR(\"Key2\")", sqlFloor);
+        Assert.Contains("FLOOR(CAST(\"Key2\" AS REAL))", sqlFloor);
 
         var (sqlTrunc, _) = SqliteHarness.GenerateSingle(b => b.Update<Item>(op => op.Where(x => x.Id == 1).Set(x => x.Key2, x => (int)Math.Truncate((double)x.Key2))));
-        Assert.Contains("CAST(\"Key2\" AS INTEGER)", sqlTrunc);
+        Assert.Contains("CAST(CAST(\"Key2\" AS REAL) AS INTEGER)", sqlTrunc);
     }
 
     [Fact]

@@ -86,7 +86,7 @@ public class MathMinMaxGoldenSqlTests
                 .Set(x => x.Key2, x => Math.Min((int)Math.Round((double)x.Key2 / x.Key3, 4), x.Key2))),
             efCompatibilityLevel: 160);
 
-        Assert.Contains("LEAST(ROUND(([Key2] / [Key3]), @p0), [Key2])", sql);
+        Assert.Contains("LEAST(CAST(ROUND((CAST([Key2] AS float) / CAST([Key3] AS float)), @p0) AS int), [Key2])", sql);
         Assert.Equal(4, Harness.Params(parameters)["@p0"]);
     }
 
@@ -168,7 +168,7 @@ public class MathMinMaxGoldenSqlTests
                 .Set(x => x.Key2, x => (int)MathF.Min(x.Key2, 5f))),
             efCompatibilityLevel: 160);
 
-        Assert.Contains("LEAST([Key2], @p", sql);
+        Assert.Contains("CAST(LEAST(CAST([Key2] AS real), @p0) AS int)", sql);
     }
 
     [Fact]

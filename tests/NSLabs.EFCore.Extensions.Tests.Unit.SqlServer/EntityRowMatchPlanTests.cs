@@ -190,13 +190,13 @@ public class EntityRowMatchPlanTests
         var plan = EntityRowMatchPlan.TryCreate(match, entityType, match.Parameters[0], match.Parameters[1]);
         Assert.True(plan is null);
 
-        // The fallback still translates, and still applies the ConvertedInTree rule (the
-        // parameter keeps the raw enum rather than being converted to its store type).
+        // The fallback still translates, and still applies the ConvertedInTree rule;
+        // the captured enum cast folds to its underlying int store value (Phase 5).
         var fallback = ReferenceTranslate(match, entityType, new Item { Status = OrderStatus.Delivered });
         var parameter = Assert.IsType<SqlBinaryNode>(fallback);
         var column = Assert.IsType<SqlColumnNode>(parameter.Left);
         Assert.True(column.ConvertedInTree);
-        Assert.Equal(OrderStatus.Delivered, Assert.IsType<SqlParameterNode>(parameter.Right).Value);
+        Assert.Equal(2, Assert.IsType<SqlParameterNode>(parameter.Right).Value);
     }
 
     [Fact]

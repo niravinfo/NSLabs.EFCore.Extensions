@@ -228,4 +228,32 @@ public class EfParityExecutionTests : SqliteTestBase
     }
 
     private int _seedId;
+
+    [Fact]
+    public async Task CastDivision_in_where_distinguishes_fractional_result()
+    {
+        await using (var seed = Fixture.CreateContext())
+        {
+            await seed.Items.ExecuteDeleteAsync();
+            seed.Items.Add(new Item
+            {
+                Id = 8820, Key1 = "before", Key2 = 2,
+                Details = new ItemDetails { Street = "s", City = "c", Zone = 3 }
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        await using (var ctx = Fixture.CreateContext())
+        {
+            // Without the cast this is integer division (3/2 = 1, not > 1.4);
+            // with EF's cast it is 1.5 > 1.4 and matches.
+            var result = await ctx.BulkExecuteAsync(b => b.Update<Item>(op => op
+                .Where(x => (double)x.Details.Zone / x.Key2 > 1.4)
+                .Set(x => x.Key1, "hit")));
+            Assert.Equal(1, result.TotalRowsAffected);
+        }
+
+        await using var verify = Fixture.CreateContext();
+        Assert.Equal("hit", (await verify.Items.AsNoTracking().SingleAsync(x => x.Id == 8820)).Key1);
+    }
 }

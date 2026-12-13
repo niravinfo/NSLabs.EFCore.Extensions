@@ -435,6 +435,7 @@ internal static class NpgsqlSqlGenerator
         SqlCoalesceNode co => CountParameterNodes(co.Left) + CountParameterNodes(co.Right),
         SqlBoolValueNode boolValue => CountParameterNodes(boolValue.Inner),
         SqlDatePartNode datePart => CountParameterNodes(datePart.Inner),
+        SqlCastNode cast => CountParameterNodes(cast.Inner),
         SqlMethodCallNode method => CountMethodArgs(method),
         SqlColumnNode => 0,
         SqlBooleanNode => 0,
@@ -642,6 +643,10 @@ internal static class NpgsqlSqlGenerator
 
                 case SqlDatePartNode datePart:
                     EmitDatePart(sql, datePart, entityType, alias);
+                    break;
+
+                case SqlCastNode cast:
+                    EmitCast(sql, cast, entityType, alias);
                     break;
 
                 case SqlMethodCallNode method:
@@ -873,6 +878,34 @@ internal static class NpgsqlSqlGenerator
             SqlBinaryOperator.Modulo => "%",
             _ => throw new NotSupportedException($"Operator '{op}' is not an arithmetic operator.")
         };
+
+        private void EmitCast(StringBuilder sql, SqlCastNode node, IEntityType entityType, string? alias)
+        {
+            Emit(sql, node.Inner, entityType, alias);
+            sql.Append("::").Append(CastStoreType(node.TargetType));
+        }
+
+        private static string CastStoreType(Type targetType)
+        {
+            var t = targetType.IsEnum ? Enum.GetUnderlyingType(targetType) : targetType;
+            return t switch
+            {
+                var x when x == typeof(byte) || x == typeof(sbyte) || x == typeof(short) => "smallint",
+                var x when x == typeof(ushort) || x == typeof(int) => "int",
+                var x when x == typeof(uint) || x == typeof(long) => "bigint",
+                var x when x == typeof(ulong) => "numeric",
+                var x when x == typeof(float) => "real",
+                var x when x == typeof(double) => "double precision",
+                var x when x == typeof(decimal) => "numeric",
+                var x when x == typeof(bool) => "boolean",
+                var x when x == typeof(string) => "text",
+                var x when x == typeof(DateTime) || x == typeof(DateTimeOffset) => "timestamp with time zone",
+                var x when x == typeof(DateOnly) => "date",
+                var x when x == typeof(TimeOnly) => "time",
+                var x when x == typeof(Guid) => "uuid",
+                _ => throw new NotSupportedException($"Cast target type '{targetType.Name}' is not supported for PostgreSQL generation.")
+            };
+        }
 
         private void EmitDatePart(StringBuilder sql, SqlDatePartNode node, IEntityType entityType, string? alias)
         {

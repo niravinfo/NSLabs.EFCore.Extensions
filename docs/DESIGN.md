@@ -665,3 +665,23 @@ DateTime.Date. TimeSpan parts are supported exactly where probed (SqlServer
 Sqlite none) — this supersedes the spec's blanket TimeSpan non-goal.
 Mid-chain scalar diagnostics now name the mapped scalar and the unsupported
 member instead of claiming the member is missing from the model.
+
+
+### 9.7 EF-parity gaps — Phase 5: Convert cast node (2026-12-13)
+
+Probe matrix dated above. `SqlCastNode` wraps Convert operands in both
+translators (parity everywhere, including direct root columns — the resolved
+human decision). No-ops emit no CAST: int->int, enum->underlying, casts TO an
+enum type, and parameter operands fold by evaluating the whole Convert
+(captured casts become cast-typed parameters, e.g. (long)capturedInt,
+(decimal)(int)2.9 -> 2m). Comparison conversion keys on the cast target:
+values already in the cast domain pass through, terminal-domain values
+convert through the terminal property (JSON-aware). Emission: SqlServer
+`CAST(x AS float|int|bigint|decimal(18,2)|...)`, Sqlite `CAST(x AS REAL|INTEGER|TEXT)`
+(decimal cast is TEXT, EF's probed Sqlite spelling; library decimal
+comparisons remain plain, not EF's ef_compare form), Npgsql postfix
+`x::double precision|int|bigint|numeric|...` (EF's CAST-wrapped double-cast
+over JSON reads is emitted as inner CAST + postfix — same semantics).
+User-visible fix: `(double)x.Details.Zone / x.Key2` no longer truncates via
+integer division. Golden churn is confined to cast shapes (navigation
+`(int)x.Order.Amount`, Math chains, captured-cast parameter types).

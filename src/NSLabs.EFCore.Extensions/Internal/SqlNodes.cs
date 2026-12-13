@@ -136,6 +136,18 @@ internal sealed class SqlBoolValueNode(SqlNode inner) : SqlNode
     public SqlNode Inner { get; } = inner;
 }
 
+/// <summary>
+/// A Convert cast over an operand, emitted per provider as CAST (SqlServer/
+/// Sqlite) or ::type postfix (Npgsql) using EF's probed store spellings.
+/// No-op casts (int->int, enum->underlying) never reach this node.
+/// </summary>
+internal sealed class SqlCastNode(Type targetType, SqlNode inner) : SqlNode
+{
+    public Type TargetType { get; } = targetType;
+
+    public SqlNode Inner { get; } = inner;
+}
+
 internal enum SqlDatePart
 {
     Year,
@@ -273,6 +285,7 @@ internal static class SqlOperand
         SqlJsonValueNode json => json.ScalarProperty,
         SqlNavigationNode navigation => TerminalProperty(navigation.Inner),
         SqlDatePartNode datePart => TerminalProperty(datePart.Inner),
+        SqlCastNode cast => TerminalProperty(cast.Inner),
         SqlNullCheckNode nullCheck when nullCheck.Operand is not null => TerminalProperty(nullCheck.Operand),
         SqlNullCheckNode nullCheck when nullCheck.JsonValue is not null => TerminalProperty(nullCheck.JsonValue),
         SqlNullCheckNode nullCheck when nullCheck.Navigation is not null => TerminalProperty(nullCheck.Navigation),

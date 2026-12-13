@@ -10,7 +10,7 @@ namespace NSLabs.EFCore.Extensions.Tests.Unit.Sqlite;
 public class ComputedSetNavigationGoldenSqlTests
 {
     private const string ItemOrderAmountSubquery =
-        "(SELECT \"n0\".\"Amount\" FROM \"Orders\" AS \"n0\" WHERE \"n0\".\"OrderNo\" = \"Items\".\"OrderNo\")";
+        "CAST((SELECT \"n0\".\"Amount\" FROM \"Orders\" AS \"n0\" WHERE \"n0\".\"OrderNo\" = \"Items\".\"OrderNo\") AS INTEGER)";
 
     [Fact]
     public void Single_hop_reference_navigation_reads_related_scalar()
@@ -80,7 +80,7 @@ public class ComputedSetNavigationGoldenSqlTests
         // style pinned by SqliteUpsertGoldenSqlTests.
         Assert.Contains(
             "ON CONFLICT (\"Id\") DO UPDATE SET \"Key3\" = " +
-            "(SELECT \"n0\".\"Amount\" FROM \"Orders\" AS \"n0\" WHERE \"n0\".\"OrderNo\" = \"Items\".\"OrderNo\")",
+            "CAST((SELECT \"n0\".\"Amount\" FROM \"Orders\" AS \"n0\" WHERE \"n0\".\"OrderNo\" = \"Items\".\"OrderNo\") AS INTEGER)",
             sql);
 
         Assert.Equal(42, SqliteHarness.Params(parameters)["@p0"]);

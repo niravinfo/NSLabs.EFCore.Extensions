@@ -1,0 +1,78 @@
+namespace NSLabs.EFCore.Extensions.Tests.Unit.SqlServer;
+
+// Phase 5 (EF-parity gaps): Convert casts emit real CASTs (parity everywhere,
+// including direct columns), matching EF's probed forms.
+public class EfParityCastGoldenSqlTests
+{
+    [Fact]
+    public void FlattenedDoubleDiv_renders_casts_on_both_operands()
+    {
+        var (sql, _) = Harness.GenerateSingle(b => b.Update<Item>(op => op
+            .Where(x => (double)x.Details.Zone / x.Key2 > 1.5)
+            .Set(x => x.Key3, 1)));
+        Assert.Contains("CAST([Details_Zone] AS float) / CAST([Key2] AS float)) > @p", sql);
+    }
+
+    [Fact]
+    public void DirectDoubleCmp_renders_cast_and_keeps_double_parameter()
+    {
+        var (sql, pars) = Harness.GenerateSingle(b => b.Update<Item>(op => op
+            .Where(x => (double)x.Key2 == 1.5)
+            .Set(x => x.Key3, 1)));
+        Assert.Contains("CAST([Key2] AS float) = @p", sql);
+        Assert.Contains(1.5d, Harness.Params(pars).Values);
+    }
+
+    [Fact]
+    public void JsonDouble_renders_double_cast_over_json_cast()
+    {
+        var (sql, _) = Harness.GenerateSingle(b => b.Update<Customer>(op => op
+            .Where(x => (double)x.Contact.ZipCode > 1.5)
+            .Set(x => x.Name, "n")));
+        Assert.Contains("CAST(CAST(JSON_VALUE([Contact], '$.ZipCode') AS int) AS float) > @p", sql);
+    }
+
+    [Fact]
+    public void NavIntCastInSet_renders_cast_over_subquery()
+    {
+        var (sql, _) = Harness.GenerateSingle(b => b.Update<Item>(op => op
+            .Where(x => x.Id == 1)
+            .Set(x => x.Key3, x => (int)x.Order.Amount)));
+        Assert.Contains("CAST((SELECT", sql);
+        Assert.Contains("AS int)", sql);
+    }
+
+    [Fact]
+    public void SetDiv_renders_casts_in_set()
+    {
+        var (sql, _) = Harness.GenerateSingle(b => b.Update<Item>(op => op
+            .Where(x => x.Id == 1)
+            .Set(x => x.Key3, x => (int)((double)x.Details.Zone / x.Key2))));
+        Assert.Contains("CAST((CAST([Details_Zone] AS float) / CAST([Key2] AS float)) AS int)", sql);
+    }
+
+    [Fact]
+    public void MathCeilingChain_renders_nested_casts()
+    {
+        var (sql, _) = Harness.GenerateSingle(b => b.Update<Item>(op => op
+            .Where(x => x.Id == 1)
+            .Set(x => x.Key2, x => (int)Math.Ceiling((double)x.Key2))));
+        Assert.Contains("CAST(CEILING(CAST([Key2] AS float)) AS int)", sql);
+    }
+
+    [Fact]
+    public void IntAndEnumNoOpCasts_render_no_cast()
+    {
+        var (sql1, _) = Harness.GenerateSingle(b => b.Update<Item>(op => op
+            .Where(x => (int)x.Key2 == 3)
+            .Set(x => x.Key3, 1)));
+        Assert.DoesNotContain("CAST(", sql1);
+        Assert.Contains("[Key2] = @p", sql1);
+
+        var (sql2, _) = Harness.GenerateSingle(b => b.Update<Item>(op => op
+            .Where(x => (int)x.Status == 1)
+            .Set(x => x.Key3, 1)));
+        Assert.DoesNotContain("CAST([Status]", sql2);
+        Assert.Contains("[Status] = @p", sql2);
+    }
+}

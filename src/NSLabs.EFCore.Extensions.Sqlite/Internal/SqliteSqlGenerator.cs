@@ -524,6 +524,7 @@ internal static class SqliteSqlGenerator
         SqlCoalesceNode co => CountDecidedNode(co.Left, opOverBudget) + CountDecidedNode(co.Right, opOverBudget),
         SqlBoolValueNode boolValue => CountDecidedNode(boolValue.Inner, opOverBudget),
         SqlDatePartNode datePart => CountDecidedNode(datePart.Inner, opOverBudget),
+        SqlCastNode cast => CountDecidedNode(cast.Inner, opOverBudget),
         SqlMethodCallNode method => CountDecidedMethodArgs(method, opOverBudget),
         SqlColumnNode => 0,
         SqlBooleanNode => 0,
@@ -703,6 +704,10 @@ internal static class SqliteSqlGenerator
 
                 case SqlDatePartNode datePart:
                     EmitDatePart(sql, datePart, entityType, alias);
+                    break;
+
+                case SqlCastNode cast:
+                    EmitCast(sql, cast, entityType, alias);
                     break;
 
                 case SqlMethodCallNode method:
@@ -925,6 +930,28 @@ internal static class SqliteSqlGenerator
             SqlBinaryOperator.Modulo => "%",
             _ => throw new NotSupportedException($"Operator '{op}' is not an arithmetic operator.")
         };
+
+        private void EmitCast(StringBuilder sql, SqlCastNode node, IEntityType entityType, string? alias)
+        {
+            sql.Append("CAST(");
+            Emit(sql, node.Inner, entityType, alias);
+            sql.Append(" AS ").Append(CastStoreType(node.TargetType)).Append(')');
+        }
+
+        private static string CastStoreType(Type targetType)
+        {
+            var t = targetType.IsEnum ? Enum.GetUnderlyingType(targetType) : targetType;
+            return t switch
+            {
+                var x when x == typeof(byte) || x == typeof(sbyte) || x == typeof(short) || x == typeof(ushort)
+                    || x == typeof(int) || x == typeof(uint) || x == typeof(long) || x == typeof(ulong) || x == typeof(bool) => "INTEGER",
+                var x when x == typeof(float) || x == typeof(double) => "REAL",
+                var x when x == typeof(decimal) => "TEXT",
+                var x when x == typeof(string) || x == typeof(DateTime) || x == typeof(DateTimeOffset)
+                    || x == typeof(DateOnly) || x == typeof(TimeOnly) || x == typeof(Guid) => "TEXT",
+                _ => throw new NotSupportedException($"Cast target type '{targetType.Name}' is not supported for SQLite generation.")
+            };
+        }
 
         private void EmitDatePart(StringBuilder sql, SqlDatePartNode node, IEntityType entityType, string? alias)
         {

@@ -10,7 +10,7 @@ namespace NSLabs.EFCore.Extensions.Tests.Unit.Npgsql;
 public class ComputedSetNavigationGoldenSqlTests
 {
     private const string ItemOrderAmountSubquery =
-        "(SELECT \"n0\".\"Amount\" FROM \"Orders\" AS \"n0\" WHERE \"n0\".\"OrderNo\" = \"Items\".\"OrderNo\")";
+        "(SELECT \"n0\".\"Amount\" FROM \"Orders\" AS \"n0\" WHERE \"n0\".\"OrderNo\" = \"Items\".\"OrderNo\")::int";
 
     [Fact]
     public void Single_hop_reference_navigation_reads_related_scalar()

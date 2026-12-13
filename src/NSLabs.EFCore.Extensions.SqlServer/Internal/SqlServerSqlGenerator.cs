@@ -542,6 +542,7 @@ internal static class SqlServerSqlGenerator
         SqlCoalesceNode co => CountDecidedNode(co.Left, opOverBudget) + CountDecidedNode(co.Right, opOverBudget),
         SqlBoolValueNode boolValue => CountDecidedNode(boolValue.Inner, opOverBudget),
         SqlDatePartNode datePart => CountDecidedNode(datePart.Inner, opOverBudget),
+        SqlCastNode cast => CountDecidedNode(cast.Inner, opOverBudget),
         SqlMethodCallNode method => CountDecidedMethodArgs(method, opOverBudget),
         SqlColumnNode => 0,
         SqlBooleanNode => 0,
@@ -733,6 +734,10 @@ internal static class SqlServerSqlGenerator
 
                 case SqlDatePartNode datePart:
                     EmitDatePart(sql, datePart, entityType, alias);
+                    break;
+
+                case SqlCastNode cast:
+                    EmitCast(sql, cast, entityType, alias);
                     break;
 
                 case SqlMethodCallNode method:
@@ -978,6 +983,37 @@ internal static class SqlServerSqlGenerator
                 default:
                     throw new NotSupportedException($"Unary operator '{unary.Operator}' is not supported.");
             }
+        }
+
+        private void EmitCast(StringBuilder sql, SqlCastNode node, IEntityType entityType, string? alias)
+        {
+            sql.Append("CAST(");
+            Emit(sql, node.Inner, entityType, alias);
+            sql.Append(" AS ").Append(CastStoreType(node.TargetType)).Append(')');
+        }
+
+        private static string CastStoreType(Type targetType)
+        {
+            var t = targetType.IsEnum ? Enum.GetUnderlyingType(targetType) : targetType;
+            return t switch
+            {
+                var x when x == typeof(byte) => "tinyint",
+                var x when x == typeof(sbyte) || x == typeof(short) => "smallint",
+                var x when x == typeof(ushort) || x == typeof(int) => "int",
+                var x when x == typeof(uint) || x == typeof(long) => "bigint",
+                var x when x == typeof(ulong) => "decimal(20,0)",
+                var x when x == typeof(float) => "real",
+                var x when x == typeof(double) => "float",
+                var x when x == typeof(decimal) => "decimal(18,2)",
+                var x when x == typeof(bool) => "bit",
+                var x when x == typeof(string) => "nvarchar(max)",
+                var x when x == typeof(DateTime) => "datetime2",
+                var x when x == typeof(DateTimeOffset) => "datetimeoffset(7)",
+                var x when x == typeof(DateOnly) => "date",
+                var x when x == typeof(TimeOnly) => "time",
+                var x when x == typeof(Guid) => "uniqueidentifier",
+                _ => throw new NotSupportedException($"Cast target type '{targetType.Name}' is not supported for SQL Server generation.")
+            };
         }
 
         private void EmitDatePart(StringBuilder sql, SqlDatePartNode node, IEntityType entityType, string? alias)
