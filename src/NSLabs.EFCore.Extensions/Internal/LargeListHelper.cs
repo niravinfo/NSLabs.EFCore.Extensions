@@ -93,6 +93,7 @@ internal static class LargeListHelper
         SqlConditionalNode cond => SlowCountNode(cond.Test) + SlowCountNode(cond.IfTrue) + SlowCountNode(cond.IfFalse),
         SqlCoalesceNode co => SlowCountNode(co.Left) + SlowCountNode(co.Right),
         SqlBoolValueNode boolValue => SlowCountNode(boolValue.Inner),
+        SqlDatePartNode datePart => SlowCountNode(datePart.Inner),
         SqlMethodCallNode method => SlowCountMethodArgs(method),
         SqlColumnNode => 0,
         SqlBooleanNode => 0,

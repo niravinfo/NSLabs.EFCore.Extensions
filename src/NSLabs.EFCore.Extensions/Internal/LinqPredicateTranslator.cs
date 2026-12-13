@@ -214,6 +214,24 @@ internal static class LinqPredicateTranslator
             return new SqlMethodCallNode("LEN", [inner]);
         }
 
+        // Date/time parts: x.CreatedAt.Year, x.Contact.Created.Year, ... The
+        // inner operand goes through general Translate, so direct, flattened,
+        // and JSON operands (and compositions) resolve uniformly. Remaining
+        // TimeSpan members EF does not translate anywhere probed throw here.
+        if (member.Expression is not null && ReferencesEntity(member.Expression, entityParameter)
+            && EntityMemberResolver.TryParseDatePart(member.Member, out var datePart))
+        {
+            var dateInner = Translate(member.Expression, entityType, entityParameter);
+            return new SqlDatePartNode(datePart, dateInner);
+        }
+
+        if (member.Member.DeclaringType == typeof(TimeSpan) && member.Expression is not null
+            && ReferencesEntity(member.Expression, entityParameter))
+        {
+            throw new NotSupportedException(
+                $"TimeSpan member '{member.Member.Name}' is not supported in predicates; EF Core does not translate it for this operation.");
+        }
+
         // Nested member chains rooted at the entity parameter (x.Details.City, x.Profile.DisplayName):
         // flattened complex/owned members resolve to ordinary same-table columns. Chains rooted
         // anywhere else (captured closures -> the Evaluate branch below) are unaffected.
@@ -226,7 +244,7 @@ internal static class LinqPredicateTranslator
             }
         }
 
-        if (member.Expression is ConstantExpression or MemberExpression or UnaryExpression)
+        if (member.Expression is null or ConstantExpression or MemberExpression or UnaryExpression)
         {
             return new SqlParameterNode(Evaluate(member));
         }

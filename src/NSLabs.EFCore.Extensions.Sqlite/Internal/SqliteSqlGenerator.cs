@@ -523,6 +523,7 @@ internal static class SqliteSqlGenerator
         SqlConditionalNode cond => CountDecidedNode(cond.Test, opOverBudget) + CountDecidedNode(cond.IfTrue, opOverBudget) + CountDecidedNode(cond.IfFalse, opOverBudget),
         SqlCoalesceNode co => CountDecidedNode(co.Left, opOverBudget) + CountDecidedNode(co.Right, opOverBudget),
         SqlBoolValueNode boolValue => CountDecidedNode(boolValue.Inner, opOverBudget),
+        SqlDatePartNode datePart => CountDecidedNode(datePart.Inner, opOverBudget),
         SqlMethodCallNode method => CountDecidedMethodArgs(method, opOverBudget),
         SqlColumnNode => 0,
         SqlBooleanNode => 0,
@@ -698,6 +699,10 @@ internal static class SqliteSqlGenerator
 
                 case SqlBoolValueNode boolValue:
                     Emit(sql, boolValue.Inner, entityType, alias);
+                    break;
+
+                case SqlDatePartNode datePart:
+                    EmitDatePart(sql, datePart, entityType, alias);
                     break;
 
                 case SqlMethodCallNode method:
@@ -919,6 +924,49 @@ internal static class SqliteSqlGenerator
             SqlBinaryOperator.Divide => "/",
             SqlBinaryOperator.Modulo => "%",
             _ => throw new NotSupportedException($"Operator '{op}' is not an arithmetic operator.")
+        };
+
+        private void EmitDatePart(StringBuilder sql, SqlDatePartNode node, IEntityType entityType, string? alias)
+        {
+            var terminalType = SqlOperand.TerminalProperty(node.Inner)?.ClrType;
+            var clr = terminalType is null ? null : (Nullable.GetUnderlyingType(terminalType) ?? terminalType);
+            if (clr == typeof(DateTimeOffset)
+                || node.Part is SqlDatePart.TotalDays or SqlDatePart.TotalHours or SqlDatePart.TotalMinutes
+                    or SqlDatePart.TotalSeconds or SqlDatePart.Days or SqlDatePart.Hours)
+            {
+                throw new NotSupportedException(
+                    $"Date part '{node.Part}' is not supported for SQLite generation with this operand; EF Core SQLite does not translate DateTimeOffset or TimeSpan parts.");
+            }
+
+            switch (node.Part)
+            {
+                case SqlDatePart.Date:
+                    sql.Append("rtrim(rtrim(strftime('%Y-%m-%d %H:%M:%f', ");
+                    Emit(sql, node.Inner, entityType, alias);
+                    sql.Append(", 'start of day'), '0'), '.')");
+                    break;
+                case SqlDatePart.TimeOfDay:
+                    sql.Append("rtrim(rtrim(strftime('%H:%M:%f', ");
+                    Emit(sql, node.Inner, entityType, alias);
+                    sql.Append("), '0'), '.')");
+                    break;
+                default:
+                    sql.Append("CAST(strftime('").Append(StrftimeFormat(node.Part)).Append("', ");
+                    Emit(sql, node.Inner, entityType, alias);
+                    sql.Append(") AS INTEGER)");
+                    break;
+            }
+        }
+
+        private static string StrftimeFormat(SqlDatePart part) => part switch
+        {
+            SqlDatePart.Year => "%Y",
+            SqlDatePart.Month => "%m",
+            SqlDatePart.Day => "%d",
+            SqlDatePart.Hour or SqlDatePart.Hours => "%H",
+            SqlDatePart.Minute => "%M",
+            SqlDatePart.Second => "%S",
+            _ => throw new NotSupportedException($"Date part '{part}' has no strftime format.")
         };
 
         private void EmitArithmetic(StringBuilder sql, SqlBinaryNode node, IEntityType entityType, string? alias)

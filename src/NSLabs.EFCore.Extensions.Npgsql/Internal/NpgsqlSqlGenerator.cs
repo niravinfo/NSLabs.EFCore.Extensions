@@ -434,6 +434,7 @@ internal static class NpgsqlSqlGenerator
         SqlConditionalNode cond => CountParameterNodes(cond.Test) + CountParameterNodes(cond.IfTrue) + CountParameterNodes(cond.IfFalse),
         SqlCoalesceNode co => CountParameterNodes(co.Left) + CountParameterNodes(co.Right),
         SqlBoolValueNode boolValue => CountParameterNodes(boolValue.Inner),
+        SqlDatePartNode datePart => CountParameterNodes(datePart.Inner),
         SqlMethodCallNode method => CountMethodArgs(method),
         SqlColumnNode => 0,
         SqlBooleanNode => 0,
@@ -637,6 +638,10 @@ internal static class NpgsqlSqlGenerator
 
                 case SqlBoolValueNode boolValue:
                     Emit(sql, boolValue.Inner, entityType, alias);
+                    break;
+
+                case SqlDatePartNode datePart:
+                    EmitDatePart(sql, datePart, entityType, alias);
                     break;
 
                 case SqlMethodCallNode method:
@@ -867,6 +872,79 @@ internal static class NpgsqlSqlGenerator
             SqlBinaryOperator.Divide => "/",
             SqlBinaryOperator.Modulo => "%",
             _ => throw new NotSupportedException($"Operator '{op}' is not an arithmetic operator.")
+        };
+
+        private void EmitDatePart(StringBuilder sql, SqlDatePartNode node, IEntityType entityType, string? alias)
+        {
+            var terminalType = SqlOperand.TerminalProperty(node.Inner)?.ClrType;
+            var clr = terminalType is null ? null : (Nullable.GetUnderlyingType(terminalType) ?? terminalType);
+
+            switch (node.Part)
+            {
+                case SqlDatePart.Date:
+                    if (clr == typeof(DateTimeOffset))
+                    {
+                        sql.Append("date_trunc('day', ");
+                        Emit(sql, node.Inner, entityType, alias);
+                        sql.Append(" AT TIME ZONE 'UTC')");
+                    }
+                    else
+                    {
+                        sql.Append("date_trunc('day', ");
+                        Emit(sql, node.Inner, entityType, alias);
+                        sql.Append(", 'UTC')");
+                    }
+
+                    break;
+                case SqlDatePart.TimeOfDay:
+                    sql.Append("CAST(");
+                    Emit(sql, node.Inner, entityType, alias);
+                    sql.Append(" AT TIME ZONE 'UTC' AS time)");
+                    break;
+                case SqlDatePart.TotalSeconds:
+                    sql.Append("date_part('epoch', ");
+                    Emit(sql, node.Inner, entityType, alias);
+                    sql.Append(')');
+                    break;
+                case SqlDatePart.TotalMinutes:
+                case SqlDatePart.TotalHours:
+                case SqlDatePart.TotalDays:
+                    sql.Append("date_part('epoch', ");
+                    Emit(sql, node.Inner, entityType, alias);
+                    sql.Append(") / ").Append(node.Part is SqlDatePart.TotalMinutes ? "60.0" : node.Part is SqlDatePart.TotalHours ? "3600.0" : "86400.0");
+                    break;
+                case SqlDatePart.Days:
+                    sql.Append("floor(date_part('day', ");
+                    Emit(sql, node.Inner, entityType, alias);
+                    sql.Append("))::int");
+                    break;
+                case SqlDatePart.Hours:
+                    sql.Append("floor(date_part('hour', ");
+                    Emit(sql, node.Inner, entityType, alias);
+                    sql.Append("))::int");
+                    break;
+                default:
+                    sql.Append("date_part('").Append(DatePartName(node.Part)).Append("', ");
+                    Emit(sql, node.Inner, entityType, alias);
+                    if (clr is System.Type t && (t == typeof(DateTime) || t == typeof(DateTimeOffset)))
+                    {
+                        sql.Append(" AT TIME ZONE 'UTC'");
+                    }
+
+                    sql.Append(")::int");
+                    break;
+            }
+        }
+
+        private static string DatePartName(SqlDatePart part) => part switch
+        {
+            SqlDatePart.Year => "year",
+            SqlDatePart.Month => "month",
+            SqlDatePart.Day => "day",
+            SqlDatePart.Hour => "hour",
+            SqlDatePart.Minute => "minute",
+            SqlDatePart.Second => "second",
+            _ => throw new NotSupportedException($"Date part '{part}' has no date_part name.")
         };
 
         private void EmitArithmetic(StringBuilder sql, SqlBinaryNode node, IEntityType entityType, string? alias)

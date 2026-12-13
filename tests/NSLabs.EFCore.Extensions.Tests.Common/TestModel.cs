@@ -183,6 +183,21 @@ public class CustomerComp
     public string Tier { get; set; } = "";
 }
 
+public class CalendarEntry
+{
+    public int Id { get; set; }
+
+    public DateOnly Day { get; set; }
+
+    public TimeOnly At { get; set; }
+
+    public DateTimeOffset StampOffset { get; set; }
+
+    public TimeSpan Span { get; set; }
+
+    public string Name { get; set; } = "";
+}
+
 public class AuditLog
 {
     public long Id { get; set; }
@@ -227,6 +242,8 @@ public class TestDbContext : DbContext
     public DbSet<CustomerComp> CustomerComps => Set<CustomerComp>();
 
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
+
+    public DbSet<CalendarEntry> CalendarEntries => Set<CalendarEntry>();
 
     public DbSet<JsonEnumCustomer> JsonEnumCustomers => Set<JsonEnumCustomer>();
     public DbSet<TypedJsonCustomer> TypedJsonCustomers => Set<TypedJsonCustomer>();
@@ -338,6 +355,12 @@ public class TestDbContext : DbContext
         modelBuilder.Entity<AuditLog>(entity =>
         {
             entity.ToTable("AuditLogs");
+            entity.HasKey(x => x.Id);
+        });
+
+        modelBuilder.Entity<CalendarEntry>(entity =>
+        {
+            entity.ToTable("CalendarEntries");
             entity.HasKey(x => x.Id);
         });
 

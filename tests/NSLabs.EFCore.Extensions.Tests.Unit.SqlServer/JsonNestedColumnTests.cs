@@ -175,16 +175,18 @@ public class JsonNestedColumnTests
     }
 
     [Fact]
-    public void Json_scalar_member_through_navigation_throws()
+    public void Json_scalar_member_through_navigation_renders_datepart()
     {
-        var ex = Record.Exception(() => Generate(b => b
+        // EF-parity Phase 4: a date part over a navigation-terminal JSON
+        // scalar composes (navigation subquery read + DATEPART) instead of
+        // throwing the mid-chain scalar diagnostic.
+        var (sql, _) = Generate(b => b
             .Update<NavJsonSource>(op => op
                 .Where(x => x.Id == 1)
-                .Set(x => x.Score, x => x.Customer!.Contact!.Created.Year))));
+                .Set(x => x.Score, x => x.Customer!.Contact!.Created.Year)));
 
-        var invalid = Assert.IsType<InvalidOperationException>(ex);
-        Assert.Contains("is not part of the EF model", invalid.Message);
-        Assert.Contains("Year", invalid.Message);
+        Assert.Contains("DATEPART(year,", sql);
+        Assert.Contains("JSON_VALUE(", sql);
     }
 
     [Fact]

@@ -136,6 +136,36 @@ internal sealed class SqlBoolValueNode(SqlNode inner) : SqlNode
     public SqlNode Inner { get; } = inner;
 }
 
+internal enum SqlDatePart
+{
+    Year,
+    Month,
+    Day,
+    Hour,
+    Minute,
+    Second,
+    Date,
+    TimeOfDay,
+    TotalDays,
+    TotalHours,
+    TotalMinutes,
+    TotalSeconds,
+    Days,
+    Hours
+}
+
+/// <summary>
+/// A date/time (or probed TimeSpan) part read over an operand, emitted per
+/// provider in EF's probed form (DATEPART / strftime / date_part). Parts or
+/// providers EF does not translate are rejected at emission.
+/// </summary>
+internal sealed class SqlDatePartNode(SqlDatePart part, SqlNode inner) : SqlNode
+{
+    public SqlDatePart Part { get; } = part;
+
+    public SqlNode Inner { get; } = inner;
+}
+
 internal sealed class SqlMethodCallNode(string method, IReadOnlyList<SqlNode> args) : SqlNode
 {
     public string Method { get; } = method;
@@ -242,6 +272,7 @@ internal static class SqlOperand
         SqlBooleanNode boolean => boolean.Property,
         SqlJsonValueNode json => json.ScalarProperty,
         SqlNavigationNode navigation => TerminalProperty(navigation.Inner),
+        SqlDatePartNode datePart => TerminalProperty(datePart.Inner),
         SqlNullCheckNode nullCheck when nullCheck.Operand is not null => TerminalProperty(nullCheck.Operand),
         SqlNullCheckNode nullCheck when nullCheck.JsonValue is not null => TerminalProperty(nullCheck.JsonValue),
         SqlNullCheckNode nullCheck when nullCheck.Navigation is not null => TerminalProperty(nullCheck.Navigation),

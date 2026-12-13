@@ -541,6 +541,7 @@ internal static class SqlServerSqlGenerator
         SqlConditionalNode cond => CountDecidedNode(cond.Test, opOverBudget) + CountDecidedNode(cond.IfTrue, opOverBudget) + CountDecidedNode(cond.IfFalse, opOverBudget),
         SqlCoalesceNode co => CountDecidedNode(co.Left, opOverBudget) + CountDecidedNode(co.Right, opOverBudget),
         SqlBoolValueNode boolValue => CountDecidedNode(boolValue.Inner, opOverBudget),
+        SqlDatePartNode datePart => CountDecidedNode(datePart.Inner, opOverBudget),
         SqlMethodCallNode method => CountDecidedMethodArgs(method, opOverBudget),
         SqlColumnNode => 0,
         SqlBooleanNode => 0,
@@ -728,6 +729,10 @@ internal static class SqlServerSqlGenerator
                     sql.Append("CASE WHEN ");
                     Emit(sql, boolValue.Inner, entityType, alias);
                     sql.Append(" THEN CAST(1 AS bit) ELSE CAST(0 AS bit) END");
+                    break;
+
+                case SqlDatePartNode datePart:
+                    EmitDatePart(sql, datePart, entityType, alias);
                     break;
 
                 case SqlMethodCallNode method:
@@ -974,6 +979,43 @@ internal static class SqlServerSqlGenerator
                     throw new NotSupportedException($"Unary operator '{unary.Operator}' is not supported.");
             }
         }
+
+        private void EmitDatePart(StringBuilder sql, SqlDatePartNode node, IEntityType entityType, string? alias)
+        {
+            switch (node.Part)
+            {
+                case SqlDatePart.Date:
+                    sql.Append("CONVERT(date, ");
+                    Emit(sql, node.Inner, entityType, alias);
+                    sql.Append(')');
+                    break;
+                case SqlDatePart.TimeOfDay:
+                    sql.Append("CONVERT(time, ");
+                    Emit(sql, node.Inner, entityType, alias);
+                    sql.Append(')');
+                    break;
+                case SqlDatePart.TotalDays or SqlDatePart.TotalHours or SqlDatePart.TotalMinutes
+                    or SqlDatePart.TotalSeconds or SqlDatePart.Days:
+                    throw new NotSupportedException(
+                        $"TimeSpan part '{node.Part}' is not supported for SQL Server generation; EF Core SQL Server translates only TimeSpan.Hours among TimeSpan parts.");
+                default:
+                    sql.Append("DATEPART(").Append(DatePartName(node.Part)).Append(", ");
+                    Emit(sql, node.Inner, entityType, alias);
+                    sql.Append(')');
+                    break;
+            }
+        }
+
+        private static string DatePartName(SqlDatePart part) => part switch
+        {
+            SqlDatePart.Year => "year",
+            SqlDatePart.Month => "month",
+            SqlDatePart.Day => "day",
+            SqlDatePart.Hour or SqlDatePart.Hours => "hour",
+            SqlDatePart.Minute => "minute",
+            SqlDatePart.Second => "second",
+            _ => throw new NotSupportedException($"Date part '{part}' has no DATEPART name.")
+        };
 
         // EF wraps a direct JSON string operand of string concat in
         // COALESCE(read, '') on SQL Server too (probe matrix); column/method

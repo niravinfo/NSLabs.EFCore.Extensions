@@ -80,6 +80,22 @@ internal static class SetExpressionTranslator
             }
         }
 
+        // Date/time parts: x.CreatedAt.Year, x.Contact.Created.Year, a part over
+        // a navigation terminal (inner recursion builds the subquery read).
+        if (member.Expression is not null && ReferencesEntity(member.Expression, entityParameter)
+            && EntityMemberResolver.TryParseDatePart(member.Member, out var datePart))
+        {
+            var dateInner = TranslateNode(member.Expression, entityType, entityParameter);
+            return new SqlDatePartNode(datePart, dateInner);
+        }
+
+        if (member.Member.DeclaringType == typeof(TimeSpan) && member.Expression is not null
+            && ReferencesEntity(member.Expression, entityParameter))
+        {
+            throw new NotSupportedException(
+                $"TimeSpan member '{member.Member.Name}' is not supported in computed SET expressions; EF Core does not translate it for this operation.");
+        }
+
         // Nested member chains rooted at the entity parameter (x.Details.Zone, x.Profile.DisplayName).
         // Captured-variable closures also take this branch but fail TryExtractMemberChain, which
         // requires the chain to terminate in the lambda parameter itself.

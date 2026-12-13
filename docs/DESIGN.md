@@ -646,3 +646,22 @@ pre-existing retained divergence). JSON per-path patch values bypass wrapping
 (`TranslatePatchValue`); Sqlite's pre-existing SQL-sourced-bool patch guard is
 unchanged. String `Equals` as a SET value converts its parameter through the
 operand terminal (JSON comparison conversion for JSON terminals).
+
+
+### 9.6 EF-parity gaps — Phase 4: date/time member parts (2026-12-13)
+
+Probe matrix dated above. `SqlDatePartNode` + translators intercept
+date/time part members before chain extraction and recurse on the inner
+operand, so parts compose (IN over `Year`, `Date.Day` chains, navigation
+terminals in SET) and JSON/flattened operands share one path. Emission is
+transcribed from probes: SqlServer `DATEPART`/`CONVERT(date|time, ...)`;
+Sqlite `CAST(strftime(...) AS INTEGER)` with EF's `rtrim(rtrim(strftime(...)))`
+Date/TimeOfDay forms (TimeOnly parts use EF11's form on both TFMs — EF10
+Sqlite rejects them; DateTimeOffset parts throw on Sqlite); Npgsql
+`date_part(... AT TIME ZONE 'UTC')::int` for DateTime/DateTimeOffset,
+plain `date_part` for DateOnly/TimeOnly, `date_trunc('day', ..., 'UTC')` for
+DateTime.Date. TimeSpan parts are supported exactly where probed (SqlServer
+`Hours` only; Npgsql all probed totals/components via `date_part('epoch'...)`;
+Sqlite none) — this supersedes the spec's blanket TimeSpan non-goal.
+Mid-chain scalar diagnostics now name the mapped scalar and the unsupported
+member instead of claiming the member is missing from the model.

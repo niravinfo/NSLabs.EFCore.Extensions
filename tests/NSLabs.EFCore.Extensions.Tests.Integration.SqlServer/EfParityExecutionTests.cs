@@ -181,4 +181,61 @@ public class EfParityExecutionTests : SqlServerTestBase
         await using var verify = Fixture.CreateContext();
         Assert.Equal("no", (await verify.Customers.AsNoTracking().SingleAsync(x => x.Id == 8802)).Name);
     }
+
+    [Fact]
+    public async Task WhereYear_updates_matched_rows()
+    {
+        RequireDatabase();
+        await using (var seed = Fixture.CreateContext())
+        {
+            await seed.Items.ExecuteDeleteAsync();
+            seed.Items.Add(new Item { Id = 8810, Key1 = "ef5a", CreatedAt = new DateTime(2026, 3, 4, 5, 6, 7) });
+            seed.Items.Add(new Item { Id = 8811, Key1 = "ef5b", CreatedAt = new DateTime(2025, 3, 4, 5, 6, 7) });
+            await seed.SaveChangesAsync();
+        }
+
+        await using (var ctx = Fixture.CreateContext())
+        {
+            var result = await ctx.BulkExecuteAsync(b => b.Update<Item>(op => op
+                .Where(x => x.CreatedAt.Year == 2026)
+                .Set(x => x.Key2, 7)));
+            Assert.Equal(1, result.TotalRowsAffected);
+        }
+
+        await using var verify = Fixture.CreateContext();
+        Assert.Equal(7, (await verify.Items.AsNoTracking().SingleAsync(x => x.Id == 8810)).Key2);
+        Assert.Equal(0, (await verify.Items.AsNoTracking().SingleAsync(x => x.Id == 8811)).Key2);
+    }
+
+    [Fact]
+    public async Task WhereJsonTimeOnlyHour_updates_matched_rows()
+    {
+        RequireDatabase();
+        await using (var seed = Fixture.CreateContext())
+        {
+            await seed.TypedJsonCustomers.ExecuteDeleteAsync();
+            var entry = new TypedJsonCustomer
+            {
+                Name = "ef5-json",
+                Contact = new TypedJsonContact { Created = new DateTime(2026, 1, 1), Amount = 1m, At = new TimeOnly(10, 30), Span = TimeSpan.FromMinutes(90) }
+            };
+            seed.TypedJsonCustomers.Add(entry);
+            await seed.SaveChangesAsync();
+            Assert.True(entry.Id != 0);
+            _seedId = entry.Id;
+        }
+
+        await using (var ctx = Fixture.CreateContext())
+        {
+            var result = await ctx.BulkExecuteAsync(b => b.Update<TypedJsonCustomer>(op => op
+                .Where(x => x.Contact.At.Hour == 10)
+                .Set(x => x.Name, "hour-matched")));
+            Assert.Equal(1, result.TotalRowsAffected);
+        }
+
+        await using var verify = Fixture.CreateContext();
+        Assert.Equal("hour-matched", (await verify.TypedJsonCustomers.AsNoTracking().SingleAsync(x => x.Id == _seedId)).Name);
+    }
+
+    private int _seedId;
 }
