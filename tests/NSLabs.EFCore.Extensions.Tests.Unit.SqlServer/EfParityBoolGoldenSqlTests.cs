@@ -79,4 +79,22 @@ public class EfParityBoolGoldenSqlTests
         Assert.Contains("JSON_MODIFY", sql);
         Assert.DoesNotContain("CAST(1 AS bit)", sql);
     }
+
+    [Fact]
+    public void BareNullCheck_bool_target_renders_case_when_is_null()
+    {
+        var (sql, _) = Harness.GenerateSingle(b => b.Update<Item>(op => op
+            .Where(x => x.Id == 1)
+            .Set(x => x.Active, x => x.Key1 == null)));
+        Assert.Contains("[Active] = CASE WHEN [Key1] IS NULL THEN CAST(1 AS bit) ELSE CAST(0 AS bit) END", sql);
+    }
+
+    [Fact]
+    public void BareEqualsNull_bool_target_renders_case_when_is_null()
+    {
+        var (sql, _) = Harness.GenerateSingle(b => b.Update<Item>(op => op
+            .Where(x => x.Id == 1)
+            .Set(x => x.Active, x => x.Key1.Equals(null))));
+        Assert.Contains("[Active] = CASE WHEN [Key1] IS NULL THEN CAST(1 AS bit) ELSE CAST(0 AS bit) END", sql);
+    }
 }

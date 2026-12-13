@@ -256,4 +256,27 @@ public class EfParityExecutionTests : SqliteTestBase
         await using var verify = Fixture.CreateContext();
         Assert.Equal("hit", (await verify.Items.AsNoTracking().SingleAsync(x => x.Id == 8820)).Key1);
     }
+
+    [Fact]
+    public async Task DecimalCastComparison_matches_numerically()
+    {
+        await using (var seed = Fixture.CreateContext())
+        {
+            await seed.Items.ExecuteDeleteAsync();
+            seed.Items.Add(new Item { Id = 8830, Key1 = "before", Key2 = 10 });
+            await seed.SaveChangesAsync();
+        }
+
+        await using (var ctx = Fixture.CreateContext())
+        {
+            // CAST(10 AS TEXT) > '3' would be lexically false; numeric cast must match.
+            var result = await ctx.BulkExecuteAsync(b => b.Update<Item>(op => op
+                .Where(x => (decimal)x.Key2 > 3.0m)
+                .Set(x => x.Key1, "hit")));
+            Assert.Equal(1, result.TotalRowsAffected);
+        }
+
+        await using var verify = Fixture.CreateContext();
+        Assert.Equal("hit", (await verify.Items.AsNoTracking().SingleAsync(x => x.Id == 8830)).Key1);
+    }
 }

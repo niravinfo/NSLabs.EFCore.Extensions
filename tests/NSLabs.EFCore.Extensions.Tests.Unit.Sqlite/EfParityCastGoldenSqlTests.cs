@@ -48,7 +48,7 @@ public class EfParityCastGoldenSqlTests
         var (sql, _) = SqliteHarness.GenerateSingle(b => b.Update<Item>(op => op
             .Where(x => (decimal)x.Key2 > 3m)
             .Set(x => x.Key3, 1)));
-        Assert.Contains("CAST(\"Key2\" AS TEXT) > @p", sql);
+        Assert.Contains("CAST(\"Key2\" AS NUMERIC) > @p", sql);
     }
 
     [Fact]

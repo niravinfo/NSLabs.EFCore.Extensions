@@ -422,6 +422,11 @@ internal static class LinqPredicateTranslator
                     case "Equals" when call.Arguments.Count == 1:
                     {
                         var value = Evaluate(call.Arguments[0]);
+                        if (value is null)
+                        {
+                            return SqlNullCheckNode.ForOperand(resolved.Operand, isNotNull: false);
+                        }
+
                         var converted = ConvertHelperParameter(resolved.Operand, resolved.Terminal, value, resolved.ResultType);
                         return new SqlBinaryNode(SqlBinaryOperator.Equal, resolved.Operand, new SqlParameterNode(converted));
                     }
@@ -484,7 +489,7 @@ internal static class LinqPredicateTranslator
                     if (collection is null) throw new NotSupportedException("Contains collection is null.");
                     var values = new List<object?>();
                     foreach (var v in collection) values.Add(ConvertHelperParameter(resolved.Operand, resolved.Terminal, v, resolved.ResultType));
-                    return new SqlInNode(resolved.Operand, resolved.Terminal, values);
+                    return new SqlInNode(resolved.Operand, resolved.Terminal, resolved.ResultType, values);
                 }
             }
 
@@ -508,7 +513,7 @@ internal static class LinqPredicateTranslator
                     if (collection is null) throw new NotSupportedException("Contains source is null.");
                     var values = new List<object?>();
                     foreach (var v in collection) values.Add(ConvertHelperParameter(resolved.Operand, resolved.Terminal, v, resolved.ResultType));
-                    return new SqlInNode(resolved.Operand, resolved.Terminal, values);
+                    return new SqlInNode(resolved.Operand, resolved.Terminal, resolved.ResultType, values);
                 }
             }
         }
@@ -603,7 +608,12 @@ internal static class LinqPredicateTranslator
     private static (SqlNode Operand, IProperty? Terminal, Type ResultType)? TryResolveHelperOperand(
         Expression? expression, IEntityType entityType, ParameterExpression entityParameter)
     {
-        while (expression is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } convert)
+        // Unwrap only same-underlying converts (nullable lifts/no-ops, e.g.
+        // the MemoryExtensions span element lift): real casts survive as
+        // SqlCastNode so result type and emission stay faithful.
+        while (expression is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } convert
+            && (Nullable.GetUnderlyingType(convert.Type) ?? convert.Type)
+                == (Nullable.GetUnderlyingType(convert.Operand.Type) ?? convert.Operand.Type))
         {
             expression = convert.Operand;
         }
@@ -614,7 +624,10 @@ internal static class LinqPredicateTranslator
         }
 
         var operand = Translate(expression, entityType, entityParameter);
-        return (operand, SqlOperand.TerminalProperty(operand), expression.Type);
+        var resultType = operand is SqlCastNode castNode
+            ? castNode.TargetType
+            : (Nullable.GetUnderlyingType(expression.Type) ?? expression.Type);
+        return (operand, SqlOperand.TerminalProperty(operand), resultType);
     }
 
     // Parameter conversion for helper operands, keyed on result-vs-terminal

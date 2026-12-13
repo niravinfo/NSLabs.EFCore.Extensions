@@ -81,4 +81,13 @@ public class EfParityBoolGoldenSqlTests
             .Set(x => x.Contact.Vip, x => x.Id > 1))));
         Assert.Contains("SQL-sourced bool", ex.Message);
     }
+
+    [Fact]
+    public void BareNullCheck_bool_target_renders_bare_is_null()
+    {
+        var (sql, _) = SqliteHarness.GenerateSingle(b => b.Update<Item>(op => op
+            .Where(x => x.Id == 1)
+            .Set(x => x.Active, x => x.Key1 == null)));
+        Assert.Contains("\"Active\" = \"Key1\" IS NULL", sql);
+    }
 }

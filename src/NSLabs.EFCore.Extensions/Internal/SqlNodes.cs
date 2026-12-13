@@ -206,11 +206,16 @@ internal sealed class SqlLikeNode(SqlNode operand, IProperty? scalarProperty, ob
     public bool Negated { get; } = negated;
 }
 
-internal sealed class SqlInNode(SqlNode operand, IProperty? scalarProperty, IReadOnlyList<object?> values, bool negated = false) : SqlNode
+internal sealed class SqlInNode(SqlNode operand, IProperty? scalarProperty, Type resultType, IReadOnlyList<object?> values, bool negated = false) : SqlNode
 {
     public SqlNode Operand { get; } = operand;
 
     public IProperty? ScalarProperty { get; } = scalarProperty;
+
+    // CLR result type of the operand (unwrapped nullable), which may differ
+    // from the terminal property type for computed operands (Year, casts,
+    // arithmetic). Fast-path (OPENJSON) eligibility requires them to match.
+    public Type ResultType { get; } = resultType;
 
     public IReadOnlyList<object?> Values { get; } = values;
 

@@ -429,7 +429,7 @@ internal static class NpgsqlSqlGenerator
         null => 0,
         SqlParameterNode => 1,
         SqlBinaryNode binary => CountParameterNodes(binary.Left) + CountParameterNodes(binary.Right),
-        SqlNotNode not => CountParameterNodes(not.Inner),
+        SqlNotNode not => not.Inner is SqlInNode inNot ? CountInDecided(inNot, negated: true) : CountParameterNodes(not.Inner),
         SqlUnaryNode unary => CountParameterNodes(unary.Inner),
         SqlConditionalNode cond => CountParameterNodes(cond.Test) + CountParameterNodes(cond.IfTrue) + CountParameterNodes(cond.IfFalse),
         SqlCoalesceNode co => CountParameterNodes(co.Left) + CountParameterNodes(co.Right),
@@ -443,11 +443,7 @@ internal static class NpgsqlSqlGenerator
         SqlLikeNode like => CountParameterNodes(like.Operand) + 1,
         // Always-ANY: one array param per IN (0 for empty/all-null shapes).
         // byte[]-element lists stay multi-param (v1) and cost per non-null value.
-        SqlInNode inNode => CountParameterNodes(inNode.Operand) + (LargeListHelper.NonNullCount(inNode.Values) == 0
-            ? 0
-            : LargeListHelper.IsByteArrayElementList(inNode.Values)
-                ? LargeListHelper.NonNullCount(inNode.Values)
-                : 1),
+        SqlInNode inNode => CountInDecided(inNode, negated: false),
         SqlIsEmptyNode => 0,
         // Same recursion semantics as the other providers' counting walks: navigation
         // subqueries contribute whatever their inner expression costs (0 today).
@@ -458,6 +454,17 @@ internal static class NpgsqlSqlGenerator
         // so planning and emission can never silently agree to disagree.
         _ => throw new NotSupportedException($"Node '{node.GetType().Name}' is not handled by CountParameterNodes.")
     };
+
+    private static int CountInDecided(SqlInNode node, bool negated)
+    {
+        var operandCost = CountParameterNodes(node.Operand);
+        var baseCost = LargeListHelper.NonNullCount(node.Values) == 0
+            ? 0
+            : LargeListHelper.IsByteArrayElementList(node.Values)
+                ? LargeListHelper.NonNullCount(node.Values)
+                : 1;
+        return baseCost + operandCost * (LargeListHelper.InExpansionFires(node, negated) ? 2 : 1);
+    }
 
     private static int CountMethodArgs(SqlMethodCallNode method)
     {
@@ -1008,9 +1015,7 @@ internal static class NpgsqlSqlGenerator
             {
                 sql.Append("COALESCE(");
                 Emit(sql, operand, entityType, alias);
-                sql.Append(", ");
-                EmitValue(sql, "");
-                sql.Append(')');
+                sql.Append(", '')");
                 return;
             }
 

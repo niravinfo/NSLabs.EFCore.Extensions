@@ -518,7 +518,7 @@ internal static class SqliteSqlGenerator
         null => 0,
         SqlParameterNode => 1,
         SqlBinaryNode binary => CountDecidedNode(binary.Left, opOverBudget) + CountDecidedNode(binary.Right, opOverBudget),
-        SqlNotNode not => CountDecidedNode(not.Inner, opOverBudget),
+        SqlNotNode not => not.Inner is SqlInNode inNot ? CountInDecided(inNot, negated: true, opOverBudget) : CountDecidedNode(not.Inner, opOverBudget),
         SqlUnaryNode unary => CountDecidedNode(unary.Inner, opOverBudget),
         SqlConditionalNode cond => CountDecidedNode(cond.Test, opOverBudget) + CountDecidedNode(cond.IfTrue, opOverBudget) + CountDecidedNode(cond.IfFalse, opOverBudget),
         SqlCoalesceNode co => CountDecidedNode(co.Left, opOverBudget) + CountDecidedNode(co.Right, opOverBudget),
@@ -530,7 +530,7 @@ internal static class SqliteSqlGenerator
         SqlBooleanNode => 0,
         SqlNullCheckNode nullCheck => nullCheck.Operand is not null ? CountDecidedNode(nullCheck.Operand, opOverBudget) : 0,
         SqlLikeNode like => CountDecidedNode(like.Operand, opOverBudget) + 1,
-        SqlInNode inNode => LargeListHelper.DecidedInCost(inNode, LargeListThreshold, opOverBudget) + CountDecidedNode(inNode.Operand, opOverBudget),
+        SqlInNode inNode => CountInDecided(inNode, negated: false, opOverBudget),
         SqlIsEmptyNode => 0,
         // Same recursion semantics as the other providers' counting walks: navigation
         // subqueries contribute whatever their inner expression costs (0 today).
@@ -542,6 +542,13 @@ internal static class SqliteSqlGenerator
         // nodes lands with the Tier 7 mirror; counting already agrees across providers.)
         _ => throw new NotSupportedException($"Node '{node.GetType().Name}' is not handled by CountDecidedNode.")
     };
+
+    private static int CountInDecided(SqlInNode node, bool negated, bool opOverBudget)
+    {
+        var operandCost = CountDecidedNode(node.Operand, opOverBudget);
+        return LargeListHelper.DecidedInCost(node, LargeListThreshold, opOverBudget)
+            + operandCost * (LargeListHelper.InExpansionFires(node, negated) ? 2 : 1);
+    }
 
     private static int CountDecidedMethodArgs(SqlMethodCallNode method, bool opOverBudget)
     {
@@ -946,7 +953,7 @@ internal static class SqliteSqlGenerator
                 var x when x == typeof(byte) || x == typeof(sbyte) || x == typeof(short) || x == typeof(ushort)
                     || x == typeof(int) || x == typeof(uint) || x == typeof(long) || x == typeof(ulong) || x == typeof(bool) => "INTEGER",
                 var x when x == typeof(float) || x == typeof(double) => "REAL",
-                var x when x == typeof(decimal) => "TEXT",
+                var x when x == typeof(decimal) => "NUMERIC",
                 var x when x == typeof(string) || x == typeof(DateTime) || x == typeof(DateTimeOffset)
                     || x == typeof(DateOnly) || x == typeof(TimeOnly) || x == typeof(Guid) => "TEXT",
                 _ => throw new NotSupportedException($"Cast target type '{targetType.Name}' is not supported for SQLite generation.")
@@ -1024,9 +1031,7 @@ internal static class SqliteSqlGenerator
             {
                 sql.Append("COALESCE(");
                 Emit(sql, operand, entityType, alias);
-                sql.Append(", ");
-                EmitValue(sql, "");
-                sql.Append(')');
+                sql.Append(", '')");
                 return;
             }
 
@@ -1277,7 +1282,7 @@ internal static class SqliteSqlGenerator
 
         private bool UseFastIn(SqlInNode inNode, int nonNullCount)
         {
-            var flippable = !LargeListHelper.IsByteArrayElementList(inNode.Values);
+            var flippable = LargeListHelper.IsFastInEligible(inNode) && !LargeListHelper.IsByteArrayElementList(inNode.Values);
             var opOverBudget = _inGuard ? _guardOverBudget : _opOverBudget;
             return LargeListHelper.UseFastInPath(nonNullCount, flippable, LargeListThreshold, opOverBudget);
         }

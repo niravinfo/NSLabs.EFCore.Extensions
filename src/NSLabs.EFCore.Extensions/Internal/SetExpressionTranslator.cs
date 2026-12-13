@@ -41,6 +41,7 @@ internal static class SetExpressionTranslator
             or SqlBinaryOperator.And or SqlBinaryOperator.Or => new SqlBoolValueNode(AsBooleanPredicate(node)),
         SqlNotNode => new SqlBoolValueNode(AsBooleanPredicate(node)),
         SqlBooleanNode => new SqlBoolValueNode(node),
+        SqlNullCheckNode => new SqlBoolValueNode(node),
         SqlColumnNode column when IsBoolClrType(column.Property.ClrType) => new SqlBoolValueNode(AsBooleanPredicate(node)),
         SqlJsonValueNode json when IsBoolClrType(json.ScalarProperty.ClrType) => new SqlBoolValueNode(AsBooleanPredicate(node)),
         SqlNavigationNode navigation when SqlOperand.TerminalProperty(navigation) is { } terminal && IsBoolClrType(terminal.ClrType)
@@ -344,6 +345,10 @@ internal static class SetExpressionTranslator
                 {
                     var target = TranslateNode(call.Object, entityType, entityParameter);
                     var value = NormalizeParamValue(Evaluate(call.Arguments[0]));
+                    if (value is null)
+                    {
+                        return SqlNullCheckNode.ForOperand(target, isNotNull: false);
+                    }
                     return new SqlBinaryNode(SqlBinaryOperator.Equal, target, new SqlParameterNode(ConvertBoolEqualsParameter(target, value)));
                 }
                 case "ToUpper" when call.Object is not null && call.Arguments.Count == 0:

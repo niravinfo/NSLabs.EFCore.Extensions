@@ -74,10 +74,53 @@ internal static class LargeListHelper
         return nonNullCount > threshold || opOverBudget;
     }
 
+    // Fast single-param IN forms (OPENJSON / json_each) are only valid for
+    // bare terminals whose CLR type equals the operand result type: the
+    // typed payload must describe the values the operand produces. Computed
+    // operands (arithmetic, methods, date parts, casts) stay on the slow
+    // multi-param path on SqlServer/Sqlite; Npgsql's runtime-typed array
+    // path does not consult this (its element type follows the values).
+    public static bool IsFastInEligible(SqlInNode node)
+    {
+        if (node.ScalarProperty is null)
+        {
+            return false;
+        }
+
+        var terminalClr = Nullable.GetUnderlyingType(node.ScalarProperty.ClrType) ?? node.ScalarProperty.ClrType;
+        if (terminalClr.IsEnum)
+        {
+            terminalClr = Enum.GetUnderlyingType(terminalClr);
+        }
+
+        var resultClr = Nullable.GetUnderlyingType(node.ResultType) ?? node.ResultType;
+        if (resultClr.IsEnum)
+        {
+            resultClr = Enum.GetUnderlyingType(resultClr);
+        }
+
+        return terminalClr == resultClr;
+    }
+
+    // Whether emission re-emits the operand for the null expansion
+    // (OR <operand> IS NULL / AND <operand> IS NOT NULL): on the positive
+    // form only when the list contains null and the operand is nullable;
+    // negated always when nullable (one of the two expansions always fires).
+    public static bool InExpansionFires(SqlInNode node, bool negated)
+    {
+        var nullable = node.ScalarProperty?.IsNullable ?? true;
+        if (!nullable)
+        {
+            return false;
+        }
+
+        return negated || node.Negated || NonNullCount(node.Values) != node.Values.Count;
+    }
+
     public static int DecidedInCost(SqlInNode node, int threshold, bool opOverBudget)
     {
         var nonNullCount = NonNullCount(node.Values);
-        var flippable = !IsByteArrayElementList(node.Values);
+        var flippable = IsFastInEligible(node) && !IsByteArrayElementList(node.Values);
         return UseFastInPath(nonNullCount, flippable, threshold, opOverBudget) ? 1 : nonNullCount;
     }
 
@@ -88,7 +131,7 @@ internal static class LargeListHelper
         null => 0,
         SqlParameterNode => 1,
         SqlBinaryNode binary => SlowCountNode(binary.Left) + SlowCountNode(binary.Right),
-        SqlNotNode not => SlowCountNode(not.Inner),
+        SqlNotNode not => not.Inner is SqlInNode inNot ? SlowInCost(inNot, negated: true) : SlowCountNode(not.Inner),
         SqlUnaryNode unary => SlowCountNode(unary.Inner),
         SqlConditionalNode cond => SlowCountNode(cond.Test) + SlowCountNode(cond.IfTrue) + SlowCountNode(cond.IfFalse),
         SqlCoalesceNode co => SlowCountNode(co.Left) + SlowCountNode(co.Right),
@@ -100,7 +143,7 @@ internal static class LargeListHelper
         SqlBooleanNode => 0,
         SqlNullCheckNode nullCheck => nullCheck.Operand is not null ? SlowCountNode(nullCheck.Operand) : 0,
         SqlLikeNode like => SlowCountNode(like.Operand) + 1,
-        SqlInNode inNode => NonNullCount(inNode.Values) + SlowCountNode(inNode.Operand),
+        SqlInNode inNode => SlowInCost(inNode, negated: false),
         SqlIsEmptyNode => 0,
         // Same recursion semantics as the provider CountDecidedNode walks: a navigation
         // subquery's params (if a later tier ever puts one inside nav.Inner) are counted,
@@ -113,6 +156,12 @@ internal static class LargeListHelper
         // emission, so it throws loudly instead of counting 0.
         _ => throw new NotSupportedException($"Node '{node.GetType().Name}' is not handled by SlowCountNode.")
     };
+
+    private static int SlowInCost(SqlInNode node, bool negated)
+    {
+        var operandCost = SlowCountNode(node.Operand);
+        return NonNullCount(node.Values) + operandCost * (InExpansionFires(node, negated) ? 2 : 1);
+    }
 
     public static int SlowCountMethodArgs(SqlMethodCallNode method)
     {

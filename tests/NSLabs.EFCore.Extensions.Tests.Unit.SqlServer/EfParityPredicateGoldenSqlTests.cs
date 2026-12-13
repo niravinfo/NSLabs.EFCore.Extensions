@@ -272,4 +272,58 @@ public class EfParityPredicateGoldenSqlTests
             .Set(x => x.Key1, x => x.Key1 + x.Details.Street + "a")));
         Assert.Contains("([Key1] + [Details_Street]) + @p", sql2);
     }
+
+    [Fact]
+    public void LargeComputedIn_renders_slow_path_not_openjson()
+    {
+        var zips = Enumerable.Range(1, 101).ToArray();
+        var (sql, pars) = Harness.GenerateSingle(b => b.Update<Item>(op => op
+            .Where(x => zips.Contains(x.Key2 + 1))
+            .Set(x => x.Key3, 1)));
+        Assert.DoesNotContain("OPENJSON", sql);
+        Assert.Contains("([Key2] + @p1) IN (", sql);
+        Assert.Equal(103, pars.Count);
+    }
+
+    [Fact]
+    public void LargeYearIn_renders_slow_path_not_openjson()
+    {
+        var years = Enumerable.Range(2000, 101).ToArray();
+        var (sql, _) = Harness.GenerateSingle(b => b.Update<Item>(op => op
+            .Where(x => years.Contains(x.CreatedAt.Year))
+            .Set(x => x.Key3, 1)));
+        Assert.DoesNotContain("OPENJSON", sql);
+        Assert.Contains("DATEPART(year, [CreatedAt]) IN (", sql);
+    }
+
+    [Fact]
+    public void NullContainingComputedIn_emits_operand_twice()
+    {
+        var offset = 5;
+        var values = new List<int?> { 1, null };
+        var (sql, pars) = Harness.GenerateSingle(b => b.Update<Item>(op => op
+            .Where(x => values.Contains(x.ParentId + offset))
+            .Set(x => x.Key3, 1)));
+        Assert.Contains("OR", sql);
+        Assert.Equal(4, pars.Count);
+    }
+
+    [Fact]
+    public void JsonConcatCoalesce_emits_no_parameter_for_literal()
+    {
+        var (sql, pars) = Harness.GenerateSingle(b => b.Update<Customer>(op => op
+            .Where(x => x.Id == 1)
+            .Set(x => x.Name, x => x.Contact.City + "a")));
+        Assert.Contains("COALESCE(JSON_VALUE([Contact], '$.City'), '')", sql);
+        Assert.Equal(2, pars.Count);
+    }
+
+    [Fact]
+    public void WhereEqualsNull_renders_is_null()
+    {
+        var (sql, _) = Harness.GenerateSingle(b => b.Update<Item>(op => op
+            .Where(x => x.Key1.Equals(null))
+            .Set(x => x.Key3, 1)));
+        Assert.Contains("[Key1] IS NULL", sql);
+    }
 }

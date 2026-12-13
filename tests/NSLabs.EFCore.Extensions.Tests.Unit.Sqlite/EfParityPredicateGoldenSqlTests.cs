@@ -218,4 +218,15 @@ public class EfParityPredicateGoldenSqlTests
             .Set(x => x.Key1, x => x.Key1 + x.Details.Street + "a")));
         Assert.Equal(2, sql2.Split("||").Length - 1);
     }
+
+    [Fact]
+    public void LargeComputedIn_renders_slow_path_not_json_each()
+    {
+        var zips = Enumerable.Range(1, 101).ToArray();
+        var (sql, pars) = SqliteHarness.GenerateSingle(b => b.Update<Item>(op => op
+            .Where(x => zips.Contains(x.Key2 + 1))
+            .Set(x => x.Key3, 1)));
+        Assert.DoesNotContain("json_each", sql);
+        Assert.Equal(103, pars.Count);
+    }
 }
