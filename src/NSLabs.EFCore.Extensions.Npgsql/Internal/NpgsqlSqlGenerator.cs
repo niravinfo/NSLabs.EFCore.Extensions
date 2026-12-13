@@ -495,9 +495,10 @@ internal static class NpgsqlSqlGenerator
         return dot >= 0 ? raw.Substring(dot + 1) : raw;
     }
 
-    // the JSON path into the text[] array literal jsonb_set wants: "$.City" -> '{City}', "$.A.B" -> '{A,B}'.
-    // EF JSON-property names are identifiers, so segments are emitted bare; anything that
-    // could break the array literal fails loudly instead of silently.
+    // the JSON path into the text[] array literal jsonb_set wants: "$.City" -> '{"City"}', "$.A.B" -> '{"A","B"}'.
+    // Segments are quoted: bare, PG trims whitespace around unquoted elements (" city "
+    // would silently patch key "city") and parses null as a NULL element ("null" would be
+    // unaddressable). Anything that could break the array/SQL literal fails loudly instead.
     private static void AppendJsonPathArray(StringBuilder sql, string jsonPath)
     {
         if (jsonPath.Length == 0 || jsonPath[0] != '$')
@@ -523,7 +524,7 @@ internal static class NpgsqlSqlGenerator
                     $"JSON path segment '{segment}' contains characters that are not valid in a PostgreSQL jsonb_set path array literal.");
             }
 
-            sql.Append(segment);
+            sql.Append('"').Append(segment).Append('"');
         }
 
         sql.Append('}');
@@ -740,11 +741,25 @@ internal static class NpgsqlSqlGenerator
         // Server tier's CAST(JSON_VALUE(...) AS {type}) shape. The container column is
         // never wrapped: ->> over a NULL container is NULL, so no COALESCE is injected
         // (the user composes one via ?? if they want it).
+        private static bool NeedsJsonCast(IProperty property)
+        {
+            // Null provider type means "same as the domain type" in EF metadata.
+            var providerClrType = property.GetProviderClrType() is { } providerType
+                ? Nullable.GetUnderlyingType(providerType) ?? providerType
+                : property.ClrType;
+            var domainClrType = Nullable.GetUnderlyingType(property.ClrType) ?? property.ClrType;
+            return !(providerClrType == typeof(string) && domainClrType == typeof(string));
+        }
+
         private static void EmitJsonScalar(StringBuilder sql, SqlJsonValueNode node, string? alias)
         {
-            var castType = node.ScalarProperty.ClrType == typeof(string)
-                ? null
-                : node.ScalarProperty.GetColumnType();
+            // Keyed on the provider type, not the domain ClrType: a string member with a
+            // non-string converter (e.g. HasConversion<int>()) compares through its
+            // provider value, so the text extraction must CAST to the provider type or
+            // the comparison is a type error. Plain string->string stays bare.
+            var castType = NeedsJsonCast(node.ScalarProperty)
+                ? node.ScalarProperty.GetColumnType()
+                : null;
 
             if (castType is not null)
             {

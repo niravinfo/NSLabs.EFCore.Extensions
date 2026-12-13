@@ -68,6 +68,22 @@ public sealed class FieldOwner
     public FieldContact? Contact { get; set; }
 }
 
+// Property with a transforming getter over a backing field. Under EF's default
+// PreferField access mode EF reads the field; the CLR getter must not be invoked.
+public sealed class TransformingGetterContact
+{
+    private readonly string? _city = "abc";
+
+    public string? City => _city?.ToUpperInvariant();
+}
+
+public sealed class TransformingGetterOwner
+{
+    public int Id { get; set; }
+
+    public TransformingGetterContact? Contact { get; set; }
+}
+
 public sealed class ParityNode
 {
     public string? Name { get; set; }
@@ -146,6 +162,12 @@ public sealed class JsonDocumentParityTests
                 b.Property<string>("_note");
             }));
 
+            modelBuilder.Entity<TransformingGetterOwner>(e => e.OwnsOne(x => x.Contact, b =>
+            {
+                b.ToJson();
+                b.Property(x => x.City);
+            }));
+
             modelBuilder.Entity<NodeOwner>(e => e.ComplexProperty(x => x.Node, b => b.ToJson()));
 
             modelBuilder.Entity<RouteOwner>(e => e.ComplexProperty(x => x.Details, b =>
@@ -208,6 +230,16 @@ public sealed class JsonDocumentParityTests
         // Exact shape: EF name sort (Name before _note); the header comment pins the
         // field-backed headline behavior, so assert the whole document.
         Assert.Equal("{\"Name\":null,\"_note\":\"N\"}", document);
+    }
+
+    [Fact]
+    public void prefer_field_transforming_getter_writes_backing_field_like_ef()
+    {
+        // EF's default PreferField mode reads the backing field ("abc") on
+        // SaveChanges; invoking the transforming getter would write "ABC".
+        var document = Serialize<TransformingGetterOwner>("Contact", new TransformingGetterContact());
+
+        Assert.Equal("{\"City\":\"abc\"}", document);
     }
 
     [Fact]

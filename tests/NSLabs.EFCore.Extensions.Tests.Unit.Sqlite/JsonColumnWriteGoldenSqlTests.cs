@@ -262,4 +262,111 @@ public class JsonColumnWriteGoldenSqlTests
             second);
         Assert.Equal(2, chunks[1].Parameters.Count);
     }
+
+    [Fact]
+    public void Bool_path_patch_uses_ef_json_boolean_token()
+    {
+        var (sql, parameters) = SqliteHarness.GenerateSingle(b => b
+            .Update<JsonEnumCustomer>(op => op
+                .Where(x => x.Id == 1)
+                .Set(x => x.Contact!.Vip, true)));
+
+        // json_set with a raw bool parameter would store the JSON number 1 (the
+        // Microsoft.Data.Sqlite binder binds bool as INTEGER), which EF cannot
+        // materialize back as a bool. The patch value is the EF JSON writer token
+        // ("true") wrapped in json(), so a real JSON boolean lands in the document.
+        Assert.Equal(
+            "UPDATE \"JsonEnumCustomers\" SET \"Contact\" = json_set(\"Contact\", '$.Vip', json(@p0)) " +
+            "WHERE \"Id\" = @p1;",
+            sql);
+
+        var p = SqliteHarness.Params(parameters);
+        Assert.Equal("true", p["@p0"]);
+        Assert.Equal(1, p["@p1"]);
+    }
+
+    [Fact]
+    public void TimeOnly_path_patch_uses_ef_json_writer_format()
+    {
+        var (sql, parameters) = SqliteHarness.GenerateSingle(b => b
+            .Update<TypedJsonCustomer>(op => op
+                .Where(x => x.Id == 1)
+                .Set(x => x.Contact!.At, new TimeOnly(12, 0))));
+
+        // The binder would store "12:00:00"; EF's JSON writer (and the library's own
+        // Where comparison format) uses "12:00:00.0000000".
+        Assert.Equal(
+            "UPDATE \"TypedJsonCustomers\" SET \"Contact\" = json_set(\"Contact\", '$.At', json(@p0)) " +
+            "WHERE \"Id\" = @p1;",
+            sql);
+
+        var p = SqliteHarness.Params(parameters);
+        Assert.Equal("\"12:00:00.0000000\"", p["@p0"]);
+        Assert.Equal(1, p["@p1"]);
+    }
+
+    [Fact]
+    public void TimeSpan_path_patch_uses_ef_json_writer_format()
+    {
+        var (sql, parameters) = SqliteHarness.GenerateSingle(b => b
+            .Update<TypedJsonCustomer>(op => op
+                .Where(x => x.Id == 1)
+                .Set(x => x.Contact!.Span, TimeSpan.FromMinutes(90))));
+
+        Assert.Equal(
+            "UPDATE \"TypedJsonCustomers\" SET \"Contact\" = json_set(\"Contact\", '$.Span', json(@p0)) " +
+            "WHERE \"Id\" = @p1;",
+            sql);
+
+        var p = SqliteHarness.Params(parameters);
+        Assert.Equal("\"1:30:00\"", p["@p0"]);
+        Assert.Equal(1, p["@p1"]);
+    }
+
+    [Fact]
+    public void Ulong_max_value_path_patch_throws_instead_of_corrupting()
+    {
+        // The binder would wrap ulong.MaxValue to -1 (unchecked long cast); SQLite
+        // JSON numbers also cannot represent it exactly. Fail loudly at generation.
+        var ex = Record.Exception(() => SqliteHarness.GenerateSingle(b => b
+            .Update<TypedJsonCustomer>(op => op
+                .Where(x => x.Id == 1)
+                .Set(x => x.Contact!.Big, ulong.MaxValue))));
+
+        Assert.IsType<NotSupportedException>(ex);
+        Assert.Contains("ulong", ex.Message);
+    }
+
+    [Fact]
+    public void Computed_bool_path_patch_from_non_parameter_throws()
+    {
+        // A SQL-sourced bool (column / json_extract) is INTEGER 1/0 in SQLite, which
+        // json_set would store as a JSON number. Reject loudly instead of corrupting.
+        var ex = Record.Exception(() => SqliteHarness.GenerateSingle(b => b
+            .Update<JsonEnumCustomer>(op => op
+                .Where(x => x.Id == 1)
+                .Set(x => x.Contact!.Vip, x => x.Contact!.Vip))));
+
+        Assert.IsType<NotSupportedException>(ex);
+        Assert.Contains("Vip", ex.Message);
+    }
+
+    [Fact]
+    public void Computed_bool_path_patch_from_captured_parameter_uses_token()
+    {
+        var vip = true;
+        var (sql, parameters) = SqliteHarness.GenerateSingle(b => b
+            .Update<JsonEnumCustomer>(op => op
+                .Where(x => x.Id == 1)
+                .Set(x => x.Contact!.Vip, x => vip)));
+
+        Assert.Equal(
+            "UPDATE \"JsonEnumCustomers\" SET \"Contact\" = json_set(\"Contact\", '$.Vip', json(@p0)) " +
+            "WHERE \"Id\" = @p1;",
+            sql);
+
+        var p = SqliteHarness.Params(parameters);
+        Assert.Equal("true", p["@p0"]);
+        Assert.Equal(1, p["@p1"]);
+    }
 }

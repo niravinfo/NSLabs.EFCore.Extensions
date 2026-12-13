@@ -95,7 +95,7 @@ internal sealed class JsonDocumentWritePlan
             EnsureNotHierarchy(complexProperty.ComplexType);
             nested.Add(new NestedMember(
                 complexProperty.GetJsonPropertyName() ?? complexProperty.Name,
-                NestedGetter(complexProperty.Name, (MemberInfo?)complexProperty.PropertyInfo ?? complexProperty.FieldInfo),
+                NestedGetter(complexProperty.Name, EfMember(complexProperty)),
                 complexProperty.ComplexType,
                 complexProperty.IsCollection));
         }
@@ -124,6 +124,14 @@ internal sealed class JsonDocumentWritePlan
                 "whole-document writes for polymorphic containers are not supported. Set individual scalar members per path instead.");
         }
     }
+
+    // EF access-mode-aware member for a complex property (PreferField by default),
+    // mirroring ModelBinder.GetOrCreateGetter for scalars. Null when the property has
+    // no CLR member at all, which NestedGetter reports with its existing diagnostic.
+    private static MemberInfo? EfMember(IPropertyBase propertyBase)
+        => propertyBase.PropertyInfo is null && propertyBase.FieldInfo is null
+            ? null
+            : propertyBase.GetMemberInfo(forMaterialization: false, forSet: false);
 
     private static Func<object, object?> NestedGetter(string memberName, MemberInfo? member)
         => member is null

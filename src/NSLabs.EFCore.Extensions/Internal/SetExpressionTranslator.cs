@@ -81,12 +81,15 @@ internal static class SetExpressionTranslator
 
         if (resolution.Kind is MemberResolutionKind.ReferenceNavigation or MemberResolutionKind.CollectionNavigation)
         {
-            // The chain hits a navigation hop: fold the chain from the (first) navigation hop
-            // into correlated scalar subqueries. A collection hop terminates the walk with its
-            // own message. ResolveChain stopped at the navigation but not its index; hop
-            // resolution is cached per metadata, so the rewalk below is two dictionary hits.
-            var navigationIndex = IndexOfFirstNavigationHop(entityType, chain);
-            return TranslateNavigationTail(entityType, chain, navigationIndex, member);
+            // The chain hits a navigation hop: fold the chain from the root into correlated
+            // scalar subqueries. The tail starts at index 0, not at the navigation hop:
+            // prefix hops before the first navigation can only be owned/complex hops, which
+            // the tail already walks, while departing at the navigation index would wrongly
+            // resolve that hop against the root entity (e.g. x.Child.Warehouse.Code reported
+            // 'Root.Warehouse' as missing). Hop resolution is cached per metadata, so the
+            // rewalk is dictionary hits only. A collection hop terminates the walk with its
+            // own message.
+            return TranslateNavigationTail(entityType, chain, 0, member);
         }
 
         if (resolution.Kind == MemberResolutionKind.JsonScalar)
@@ -100,42 +103,6 @@ internal static class SetExpressionTranslator
             $"Member access '{member}' is not supported in computed SET expressions. Only direct entity property access (x.Prop), x.Prop.Length, and captured variables are supported.");
     }
 
-    /// <summary>
-    /// Index of the first navigation hop in the chain, or -1 when the chain terminates
-    /// before any navigation. Mirrors ResolveChain's walk (complex hops continue, a
-    /// navigation ends the walk); reuses the resolver's per-hop cache.
-    /// </summary>
-    private static int IndexOfFirstNavigationHop(ITypeBase root, IReadOnlyList<System.Reflection.MemberInfo> chain)
-    {
-        var current = root;
-        for (var i = 0; i < chain.Count; i++)
-        {
-            var hop = current is IEntityType entityType
-                ? EntityMemberResolver.Resolve(entityType, chain[i])
-                : EntityMemberResolver.Resolve((IComplexType)current, chain[i]);
-
-            switch (hop.Kind)
-            {
-                case MemberResolutionKind.ComplexMember:
-                    current = hop.NextType!;
-                    break;
-
-                case MemberResolutionKind.ReferenceNavigation:
-                case MemberResolutionKind.CollectionNavigation:
-                    return i;
-
-                default:
-                    // Terminating hop (a scalar, or a JSON terminal) before any navigation is
-                    // intentional: -1 makes TranslateNestedMember skip the navigation fold.
-                    // JSON terminals then re-throw the generic unsupported-member message
-                    // (the JSON read/write tier handles them later); resolved scalars can
-                    // never reach here because ResolveChain returned ScalarColumn first.
-                    return -1;
-            }
-        }
-
-        return -1;
-    }
 
     private static SqlJsonValueNode ToJsonValueNode(MemberResolution resolution)
         => new(resolution.ContainerColumnName!, resolution.JsonPath!, resolution.ScalarProperty!);
@@ -631,6 +598,18 @@ internal static class SetExpressionTranslator
         {
             throw new NotSupportedException(
                 $"'{entityType.DisplayName()}.{member.Member.Name}' is a collection navigation and cannot be read in computed SET expressions.");
+        }
+
+        if (resolution.Kind == MemberResolutionKind.ReferenceNavigation)
+        {
+            throw new NotSupportedException(
+                $"'{entityType.DisplayName()}.{member.Member.Name}' is a reference navigation and cannot be read as a whole in computed SET expressions; read a scalar through it instead.");
+        }
+
+        if (resolution.Kind == MemberResolutionKind.ComplexMember)
+        {
+            throw new NotSupportedException(
+                $"'{entityType.DisplayName()}.{member.Member.Name}' is a whole owned/complex member and cannot be read as a whole in computed SET expressions; read a scalar inside it instead.");
         }
 
         return resolution.Kind == MemberResolutionKind.ScalarColumn

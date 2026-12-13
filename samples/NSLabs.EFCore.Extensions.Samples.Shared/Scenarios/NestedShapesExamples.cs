@@ -221,14 +221,19 @@ public static class NestedShapesExamples
 
         logger.LogInformation("Where nulls: Contact == null translates to IS NULL on the JSON column");
 
-        // Porting hazard (documented in the main README): a null per-path
-        // patch value behaves differently per provider - SQL Server removes the
-        // member, SQLite stores a JSON null, PostgreSQL NULLs the whole
-        // document. This scenario never writes a null path value.
-        if (db.Database.ProviderName == "Npgsql.EntityFrameworkCore.PostgreSQL")
+        // Porting note: a null per-path patch value behaves differently per provider -
+        // SQL Server removes the member, while SQLite and PostgreSQL store a JSON null
+        // at the path (the document survives). This scenario never writes a null path
+        // value.
+
+        // Smoke-test guard: the CI sample step is exit-code only, so a wrong-but-
+        // non-crashing result must throw here to fail the run.
+        var southAfter = after.Single(w => w.Id == south.Id);
+        if (southAfter.Contact?.City != "Austin" || southAfter.Contact.ZipCode != 78701)
         {
-            logger.LogWarning(
-                "PostgreSQL: null per-path JSON patches set the whole document to NULL; keep path values non-null");
+            throw new InvalidOperationException(
+                $"Sample check failed: expected patched City=Austin ZipCode=78701 on warehouse {south.Id}, " +
+                $"got City={southAfter.Contact?.City} ZipCode={southAfter.Contact?.ZipCode}.");
         }
     }
 

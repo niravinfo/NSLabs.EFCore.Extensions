@@ -58,8 +58,9 @@ public class SqliteNestedComputedSetExecutionTests : SqliteTestBase
         await using var ctx = Fixture.CreateContext();
         // SQLite enforces NOT NULL on UPDATE: the NULL RHS surfaces as the raw constraint
         // violation wrapped by the library's SqliteExecutor error-19 handler (the library
-        // never substitutes a client-side default). The ON CONFLICT wording of the wrapper
-        // is the executor's generic hint, not the actual cause.
+        // never substitutes a client-side default). This plain Update has no ON CONFLICT
+        // clause, so the executor's ON CONFLICT hint (emitted only for genuine
+        // conflict-target errors) does not appear here.
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => ctx.BulkExecuteAsync(b => b
             .Update<Item>(op => op.Where(x => x.Id == id).Set(x => x.Key3, x => (int)x.Order.Amount))));
         var sqlite = Assert.IsType<SqliteException>(ex.InnerException);

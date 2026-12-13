@@ -423,11 +423,12 @@ holding values referencing, EF model metadata must never outlive the model.
   threads from a cold cache and asserts every concurrent read equals EF's own metadata
   answers.
 - **Enforcement in CI**: `ModelScopedCacheLifetimeTests` builds throwaway models, warms
-  the model-scoped cache infrastructure through one real production translation (scalar
-  Where + Set: table, column, converter, getter and member-hop caches), drops all
-  references, forces GC, and asserts every `WeakReference` probe is dead. It does not
-  exercise every cache *consumer* (e.g. JSON write plans and navigation-tail translation
-  are outside its warm loop), so it pins the model-lifetime policy, not full-feature
+  the model-scoped cache infrastructure through real production translations (scalar
+  Where + Set plus a navigation-hop SET and a whole-document JSON write: table, column,
+  converter, getter, member-hop, navigation-tail and JSON document write-plan caches),
+  drops all references, forces GC, and asserts every `WeakReference` probe is dead.
+  It does not exercise every cache *consumer* (e.g. per-path patch plans are outside
+  its warm loop), so it pins the model-lifetime policy, not full-feature
   coverage. The test was proven sensitive by failing against the pre-retrofit
   implementation (stash control experiment).
 - **Honest boundary: EF's own retention**: EF Core 10/11 pins one internal service
@@ -450,11 +451,13 @@ path-Set's position, in user call order, innermost = first `Set`:
 SET [Contact] =                   SET "Contact" =                           SET "Contact" =
   JSON_MODIFY(                      json_set(                                  jsonb_set(
     JSON_MODIFY([Contact],            json_set("Contact",                         jsonb_set("Contact",
-      '$.City', @p0),                   '$.City', @p0),                             '{City}', to_jsonb(@p0)),
-    '$.ZipCode', @p1)                  '$.ZipCode', @p1)                           '{ZipCode}', to_jsonb(@p1))
+      '$.City', @p0),                   '$.City', @p0),                             '{"City"}', to_jsonb(@p0)),
+    '$.ZipCode', @p1)                  '$.ZipCode', @p1)                           '{"ZipCode"}', to_jsonb(@p1))
 ```
 
-- **PostgreSQL patch values** use `COALESCE(to_jsonb(@p), 'null'::jsonb)`, not
+- **PostgreSQL patch values** use `COALESCE(to_jsonb(@p), 'null'::jsonb)` with quoted
+  path-array segments (`'{"City"}'`), so whitespace-padded or `null` JSON names stay
+  addressable, not
   `@p::jsonb`; a scalar string `'Austin'::jsonb` errors (not valid JSON), while
   `to_jsonb` produces the correct JSON scalar. The `COALESCE` matters because
   `to_jsonb` is STRICT: `to_jsonb(SQL NULL)` is SQL NULL, and `jsonb_set` with a SQL
@@ -477,7 +480,9 @@ SET [Contact] =                   SET "Contact" =                           SET 
   that are only NULL at runtime (computed SET expressions), which a client-side
   constant check could not catch. A patch value already known to be NULL at emission
   emits the `'null'::jsonb` literal with no parameter instead, because an untyped NULL
-  parameter cannot drive `to_jsonb(anyelement)` (PG 42804).
+  parameter cannot drive `to_jsonb(anyelement)` (PG 42804). Patching a member of a
+  NULL container leaves the container NULL on all providers (the patch functions
+  propagate NULL) and the matched row still counts as affected.
 - **Typed (non-string) reads**: SQL Server wraps with `CAST(JSON_VALUE(...) AS {store
   type})` whenever the CLR type is not string (`JSON_VALUE` returns fixed nvarchar(4000));
   SQLite emits **no CAST** (`json_extract` returns the JSON value's natural type and
@@ -539,7 +544,7 @@ Gate runs used `benchmarks.yml`: baseline `main` vs candidate branch, sequential
 
 **Post-scope addendum (2026-12-11, run 48711363534 at `c5272f3`):** a later same-runner A/B run (`benchmarks.yml`, `job=Short`, net11.0, vs `main`) exercised the whole-document case added in `b5901fd`. Over the 54 benchmark cases present on both sides, median |mean delta| was 6.6% (p90 13.3%, max 16.9% on a case measuring about 0.04 microseconds/op); allocation deltas had median -3.2% (range -5.8% to +4.5%, worst +114 B/op). The whole-document bind case (`BindWholeDocumentJsonWriteSet`, candidate-only, no `main` equivalent) measured 1.24 microseconds/op and about 2.7 KB/op at Operations 10 and 1000 (2.72 microseconds/op at 10000). **Verdict for code up to `c5272f3`:** pass with disclosure, on the same criteria as above (allocations at parity or better on most cases; residual mean deltas at microsecond scale are within the established noise floor). This addendum does not extend the verdict to commits after `c5272f3`; no A/B run for those commits had been recorded when this was written.
 
-**Enforcement in CI:** `ModelScopedCacheLifetimeTests` (GC: N transient models fully collected) and `ModelScopedCacheConcurrencyTests` (16-thread cold-start race) run with the unit suites on every build.
+**Enforcement in CI:** `ModelScopedCacheLifetimeTests` (GC: N transient models fully collected) and `ModelScopedCacheConcurrencyTests` (cold-start race across `Environment.ProcessorCount * 2` concurrent tasks) run with the unit suites on every build.
 
 ### 9.7 EF-parity whole-document JSON writes (2026-12-10)
 
@@ -562,8 +567,10 @@ Sqlite integration parity tests, which compare our parameter byte-for-byte with 
 - Child plans resolve lazily at write time (a node stores the child `ITypeBase`), so
   self-referencing complex types terminate; EF's nested complex-type metadata does not expand
   the self-reference further, and the writer mirrors that metadata exactly.
-- Field-backed scalar properties are read through `FieldInfo`; field-backed navigation/complex
-  members fall back to `FieldInfo` when `PropertyInfo` is null.
+- Scalar and complex members are read through EF's access-mode-aware member
+  (`GetMemberInfo`: the backing field under the default `PreferField` mode), so a
+  transforming getter serializes exactly like `SaveChanges` reads it. Navigation
+  nested members fall back to `FieldInfo` when `PropertyInfo` is null.
 - EF's validator rejects distinct column names on JSON-mapped properties on both versions
   ("cannot have both a column name and a JSON property name"), so column-name configuration
   inside a JSON document is not an EF-supported shape and needs no handling.

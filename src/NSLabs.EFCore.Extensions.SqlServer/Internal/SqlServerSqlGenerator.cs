@@ -830,11 +830,25 @@ internal static class SqlServerSqlGenerator
         // type}) because JSON_VALUE returns nvarchar(4000); a string terminal is bare. The
         // container column is never wrapped: JSON_VALUE over a NULL container is NULL, so no
         // COALESCE is injected (the user composes one via ?? if they want it).
+        private static bool NeedsJsonCast(IProperty property)
+        {
+            // Null provider type means "same as the domain type" in EF metadata.
+            var providerClrType = property.GetProviderClrType() is { } providerType
+                ? Nullable.GetUnderlyingType(providerType) ?? providerType
+                : property.ClrType;
+            var domainClrType = Nullable.GetUnderlyingType(property.ClrType) ?? property.ClrType;
+            return !(providerClrType == typeof(string) && domainClrType == typeof(string));
+        }
+
         private void EmitJsonScalar(StringBuilder sql, SqlJsonValueNode node, string? alias)
         {
-            var castType = node.ScalarProperty.ClrType == typeof(string)
-                ? null
-                : node.ScalarProperty.GetColumnType();
+            // Keyed on the provider type, not the domain ClrType: a string member with a
+            // non-string converter (e.g. HasConversion<int>()) compares through its
+            // provider value, so the text extraction must CAST to the provider type or
+            // the comparison is a type error. Plain string->string stays bare.
+            var castType = NeedsJsonCast(node.ScalarProperty)
+                ? node.ScalarProperty.GetColumnType()
+                : null;
 
             if (castType is not null)
             {

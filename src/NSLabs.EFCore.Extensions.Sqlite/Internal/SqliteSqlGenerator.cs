@@ -360,17 +360,124 @@ internal static class SqliteSqlGenerator
             sql.Append(", '");
             ParameterEmitter.AppendJsonPathLiteral(sql, assignment.JsonPatchPath);
             sql.Append("', ");
-            if (assignment.ValueExpression is not null)
-            {
-                emitter.Emit(sql, assignment.ValueExpression, entityType, alias);
-            }
-            else
-            {
-                emitter.EmitValue(sql, assignment.Value);
-            }
+            EmitJsonPatchValue(emitter, sql, assignment, entityType, alias);
 
             sql.Append(')');
         }
+    }
+
+    // Per-path patch values go through json_set, which stores a parameter's SQL value
+    // as-is: the Microsoft.Data.Sqlite binder turns bool into INTEGER 1/0 (a JSON number
+    // EF cannot materialize back as bool) and TimeOnly/TimeSpan into binder text that
+    // differs from EF's JSON writer format (so the library's own Where would not match
+    // the patched document). For those shapes - constant patches and computed patches
+    // whose value is a single captured parameter - the value is replaced by its EF JSON
+    // writer token wrapped in json(), storing exactly what a whole-document write stores.
+    // ulong values above long.MaxValue cannot be represented exactly (the binder wraps
+    // them to negative; SQLite JSON numbers are signed 64-bit or REAL), so they fail
+    // loudly. SQL-sourced computed values (columns, json_extract) for the token shapes
+    // also fail loudly instead of silently storing the wrong JSON type/format.
+    private static void EmitJsonPatchValue(
+        ParameterEmitter emitter,
+        StringBuilder sql,
+        BoundAssignment assignment,
+        IEntityType entityType,
+        string? alias)
+    {
+        var property = assignment.Property;
+        if (assignment.ValueExpression is { } expression)
+        {
+            if (expression is SqlParameterNode parameter)
+            {
+                EmitJsonPatchParameter(emitter, sql, assignment, parameter.Value);
+                return;
+            }
+
+            if (property is not null && PatchValueNeedsEfToken(property))
+            {
+                throw new NotSupportedException(
+                    $"Computed JSON path patch for '{property.Name}' ({assignment.JsonPatchPath}) is not supported on SQLite: " +
+                    "a SQL-sourced bool/TimeOnly/TimeSpan value carries SQLite's storage format (1/0 or binder text), " +
+                    "not EF's JSON format, and patching it would store the wrong JSON value. Use a constant value instead.");
+            }
+
+            emitter.Emit(sql, expression, entityType, alias);
+            return;
+        }
+
+        EmitJsonPatchParameter(emitter, sql, assignment, assignment.Value);
+    }
+
+    private static void EmitJsonPatchParameter(
+        ParameterEmitter emitter,
+        StringBuilder sql,
+        BoundAssignment assignment,
+        object? value)
+    {
+        var property = assignment.Property;
+        if (property is not null && value is not null)
+        {
+            if (value is ulong big && big > (ulong)long.MaxValue)
+            {
+                throw new NotSupportedException(
+                    $"JSON path patch for '{property.Name}' ({assignment.JsonPatchPath}) on SQLite cannot store the ulong value {big}: " +
+                    $"SQLite integers are signed 64-bit and JSON numbers above {long.MaxValue} cannot be represented exactly, " +
+                    "so patching it would corrupt the document. Clamp the value or write the whole document instead.");
+            }
+
+            if (PatchValueNeedsEfToken(property) && TryGetEfJsonToken(property, value, out var token))
+            {
+                sql.Append("json(");
+                emitter.EmitValue(sql, token);
+                sql.Append(')');
+                return;
+            }
+        }
+
+        emitter.EmitValue(sql, value);
+    }
+
+    private static bool PatchValueNeedsEfToken(IProperty property)
+    {
+        var clrType = Nullable.GetUnderlyingType(property.ClrType) ?? property.ClrType;
+        return clrType == typeof(bool) || clrType == typeof(TimeOnly) || clrType == typeof(TimeSpan);
+    }
+
+    // EF JSON writer token for a value, verbatim (quotes kept). Shared by the JSON
+    // comparison formatter (which dequotes string tokens) and per-path patch emission
+    // (which wraps the token in json()). Converter-mapped values keep the provider
+    // value: their SQL storage already matches the JSON token the converter produces.
+    private static bool TryGetEfJsonToken(IProperty property, object? value, out string token)
+    {
+        token = "";
+        if (value is null)
+        {
+            return false;
+        }
+
+        var clrType = Nullable.GetUnderlyingType(property.ClrType) ?? property.ClrType;
+        if (clrType != value.GetType()
+            || property.GetValueConverter() is not null
+            || property.GetRelationalTypeMapping()?.Converter is not null)
+        {
+            return false;
+        }
+
+        var readerWriter = property.GetRelationalTypeMapping()?.JsonValueReaderWriter;
+        if (readerWriter is null)
+        {
+            return false;
+        }
+
+        var buffer = new ArrayBufferWriter<byte>();
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            readerWriter.ToJson(writer, value);
+            writer.Flush();
+        }
+
+        token = Encoding.UTF8.GetString(buffer.WrittenSpan);
+        return true;
     }
 
     private static void EmitPredicate(ParameterEmitter emitter, StringBuilder sql, BoundOperation operation)
@@ -733,28 +840,11 @@ internal static class SqliteSqlGenerator
                 return false;
             }
 
-            var clrType = Nullable.GetUnderlyingType(property.ClrType) ?? property.ClrType;
-            if (clrType != value.GetType()
-                || property.GetValueConverter() is not null
-                || property.GetRelationalTypeMapping()?.Converter is not null)
+            if (!TryGetEfJsonToken(property, value, out var token))
             {
                 return false;
             }
 
-            var readerWriter = property.GetRelationalTypeMapping()?.JsonValueReaderWriter;
-            if (readerWriter is null)
-            {
-                return false;
-            }
-
-            var buffer = new ArrayBufferWriter<byte>();
-            using (var writer = new Utf8JsonWriter(buffer))
-            {
-                readerWriter.ToJson(writer, value);
-                writer.Flush();
-            }
-
-            var token = Encoding.UTF8.GetString(buffer.WrittenSpan);
             formatted = token.Length >= 2 && token[0] == '"'
                 ? JsonSerializer.Deserialize<string>(token) ?? ""
                 : token;

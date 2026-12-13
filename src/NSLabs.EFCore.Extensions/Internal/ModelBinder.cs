@@ -320,7 +320,7 @@ internal static class ModelBinder
                 {
                     throw new InvalidOperationException(
                         $"{Prefix} assigns the whole JSON container '{target.ContainerColumnName}' more than once; " +
-                        "combine the calls into a single Set(...) per container.");
+                        $"combine the calls into a single {verb}(...) per container.");
                 }
 
                 return;
@@ -336,7 +336,7 @@ internal static class ModelBinder
             {
                 throw new InvalidOperationException(
                     $"{Prefix} assigns JSON path '{target.JsonPatchPath}' on container '{target.ContainerColumnName}' more than once; " +
-                    "combine the calls into a single Set(...) per path.");
+                    $"combine the calls into a single {verb}(...) per path.");
             }
         }
 
@@ -565,22 +565,18 @@ internal static class ModelBinder
 
         return ModelScopedCache.GetOrAdd(property, GetterKey, property, static p =>
         {
-            if (p.PropertyInfo is { } propertyInfo)
-            {
-                var instanceParam = Expression.Parameter(typeof(object), "instance");
-                var typedInstance = Expression.Convert(instanceParam, propertyInfo.DeclaringType!);
-                var propertyAccess = Expression.Property(typedInstance, propertyInfo);
-                var boxed = Expression.Convert(propertyAccess, typeof(object));
-                return Expression.Lambda<Func<object, object?>>(boxed, instanceParam).Compile();
-            }
-
-            // FieldInfo is guaranteed non-null here because of the early throw above
-            var fieldInfo = p.FieldInfo!;
-            var fieldParam = Expression.Parameter(typeof(object), "instance");
-            var typedFieldInstance = Expression.Convert(fieldParam, fieldInfo.DeclaringType!);
-            var fieldAccess = Expression.Field(typedFieldInstance, fieldInfo);
-            var fieldBoxed = Expression.Convert(fieldAccess, typeof(object));
-            return Expression.Lambda<Func<object, object?>>(fieldBoxed, fieldParam).Compile();
+            // EF's access-mode-aware member (PreferField by default): a transforming
+            // CLR getter over a backing field must read the field, exactly like
+            // SaveChanges does - not the property. Plan-build time only; the compiled
+            // getter is cached by the EF property, so per-op cost is unchanged.
+            var member = p.GetMemberInfo(forMaterialization: false, forSet: false);
+            var instanceParam = Expression.Parameter(typeof(object), "instance");
+            var typedInstance = Expression.Convert(instanceParam, member.DeclaringType!);
+            Expression access = member is PropertyInfo propertyInfo
+                ? Expression.Property(typedInstance, propertyInfo)
+                : Expression.Field(typedInstance, (FieldInfo)member);
+            var boxed = Expression.Convert(access, typeof(object));
+            return Expression.Lambda<Func<object, object?>>(boxed, instanceParam).Compile();
         });
     }
 

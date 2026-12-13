@@ -307,4 +307,27 @@ public class JsonColumnGoldenSqlTests
         Assert.Equal("no", p["@p2"]);
         Assert.Equal(1, p["@p3"]);
     }
+
+    // String JSON scalar with an int provider converter: the cast keys on the provider
+    // type, so JSON_VALUE (nvarchar) is CAST to int - mirroring the PG fix. Before,
+    // keying on the domain string ClrType emitted a bare JSON_VALUE comparison.
+    [Fact]
+    public void Json_string_member_with_int_converter_read_is_cast()
+    {
+        var (sql, parameters) = Harness.GenerateSingle(b => b
+            .Update<ConvertedStringCustomer>(op => op
+                .Where(x => x.Contact!.Code == "5")
+                .Set(x => x.Name, "z")));
+
+        Assert.Equal(
+            "DECLARE @rc0 int; " +
+            "UPDATE [ConvertedStringCustomers] SET [Name] = @p0 " +
+            "WHERE CAST(JSON_VALUE([Contact], '$.Code') AS int) = @p1; " +
+            "SET @rc0 = @@ROWCOUNT; " +
+            "SELECT @rc0 AS Op0;",
+            sql);
+        var p = Harness.Params(parameters);
+        Assert.Equal("z", p["@p0"]);
+        Assert.Equal(5, p["@p1"]);
+    }
 }

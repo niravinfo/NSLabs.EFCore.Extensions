@@ -395,6 +395,52 @@ public class ComputedSetNavigationGoldenSqlTests
     }
 
     [Fact]
+    public void Navigation_after_owned_hop_reads_related_scalar()
+    {
+        // Valid EF shape: Root.OwnsOne(Child) (table-sharing) + Child.HasOne(Warehouse).
+        // The navigation tail must start at the root and walk the owned hop first;
+        // restarting at the root entity for the Warehouse hop threw
+        // "Property 'OwnedNavRoot.Warehouse' is not part of the EF model".
+        var (sql, parameters) = GenerateOwnedNav(b => b
+            .Update<OwnedNavRoot>(op => op
+                .Where(x => x.Id == 1)
+                .Set(x => x.Name, x => x.Child!.Warehouse!.Code)));
+
+        Assert.Contains(
+            "(SELECT [n0].[Code] FROM [OwnedNavWarehouses] AS [n0] " +
+            "WHERE [n0].[Id] = [OwnedNavRoots].[Child_WarehouseId])",
+            sql);
+        var p0 = Assert.Single(parameters);
+        Assert.Equal("@p0", p0.Name);
+        Assert.Equal(1, p0.Value);
+    }
+
+    [Fact]
+    public void Whole_reference_navigation_null_guard_in_SET_rhs_names_navigation()
+    {
+        var ex = Record.Exception(() => Harness.GenerateSingle(b => b
+            .Update<Item>(op => op
+                .Where(x => x.Id == 1)
+                .Set(x => x.Key3, x => x.Order == null ? -1 : (int)x.Order.Amount))));
+
+        Assert.IsType<NotSupportedException>(ex);
+        Assert.Contains("reference navigation", ex.Message);
+    }
+
+    private static (string Sql, IReadOnlyList<SqlParam> Parameters) GenerateOwnedNav(Action<IBulkBatch> build)
+    {
+        using var context = new OwnedNavContext();
+        var batch = new BulkBatch(context);
+        build(batch);
+        var chunks = new SqlServerProvider().Generate(
+            batch.Operations,
+            Harness.BulkExecuteOptionsDefaults.MaxParametersPerCommand,
+            context);
+        var chunk = Assert.Single(chunks);
+        return (Harness.Normalize(chunk.CommandText), chunk.Parameters);
+    }
+
+    [Fact]
     public void Method_call_wraps_navigation_subquery()
     {
         var (sql, _) = Harness.GenerateSingle(b => b
@@ -463,6 +509,54 @@ internal sealed class NavStringStatusContext : DbContext
                 b.ToJson();
                 b.Property(x => x.Status).HasConversion<string>();
             });
+        });
+    }
+}
+
+// Test-local model for navigation-after-owned-hop: the owned Child (table-sharing,
+// flattened onto the root row) owns the FK to Warehouse.
+public sealed class OwnedNavRoot
+{
+    public int Id { get; set; }
+
+    public string Name { get; set; } = "";
+
+    public OwnedNavChild? Child { get; set; }
+}
+
+public sealed class OwnedNavChild
+{
+    public int WarehouseId { get; set; }
+
+    public OwnedNavWarehouse? Warehouse { get; set; }
+}
+
+public sealed class OwnedNavWarehouse
+{
+    public int Id { get; set; }
+
+    public string Code { get; set; } = "";
+}
+
+internal sealed class OwnedNavContext : DbContext
+{
+    protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
+        => optionsBuilder.UseSqlServer("Server=tcp:localhost,1433;Database=BulkExtensionsTest;User Id=test;Password=test;TrustServerCertificate=True;");
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<OwnedNavRoot>(entity =>
+        {
+            entity.ToTable("OwnedNavRoots");
+            entity.HasKey(x => x.Id);
+            entity.OwnsOne(x => x.Child, b =>
+                b.HasOne(x => x.Warehouse).WithMany().HasForeignKey(x => x.WarehouseId));
+        });
+
+        modelBuilder.Entity<OwnedNavWarehouse>(entity =>
+        {
+            entity.ToTable("OwnedNavWarehouses");
+            entity.HasKey(x => x.Id);
         });
     }
 }

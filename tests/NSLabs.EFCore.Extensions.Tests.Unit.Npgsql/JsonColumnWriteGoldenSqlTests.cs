@@ -79,7 +79,7 @@ public class JsonColumnWriteGoldenSqlTests
                 .Set(x => x.Contact.City, "Austin")));
 
         Assert.Equal(
-            "UPDATE \"Customers\" SET \"Contact\" = jsonb_set(\"Contact\", '{City}', COALESCE(to_jsonb(@p0), 'null'::jsonb)) " +
+            "UPDATE \"Customers\" SET \"Contact\" = jsonb_set(\"Contact\", '{\"City\"}', COALESCE(to_jsonb(@p0), 'null'::jsonb)) " +
             "WHERE \"Id\" = @p1;",
             sql);
 
@@ -100,7 +100,7 @@ public class JsonColumnWriteGoldenSqlTests
         // Inner = FIRST Set ($.City); user call order; one column position; matching
         // the SQL Server JSON_MODIFY and SQLite json_set goldens' nesting semantics.
         Assert.Equal(
-            "UPDATE \"Customers\" SET \"Contact\" = jsonb_set(jsonb_set(\"Contact\", '{City}', COALESCE(to_jsonb(@p0), 'null'::jsonb)), '{ZipCode}', COALESCE(to_jsonb(@p1), 'null'::jsonb)) " +
+            "UPDATE \"Customers\" SET \"Contact\" = jsonb_set(jsonb_set(\"Contact\", '{\"City\"}', COALESCE(to_jsonb(@p0), 'null'::jsonb)), '{\"ZipCode\"}', COALESCE(to_jsonb(@p1), 'null'::jsonb)) " +
             "WHERE \"Id\" = @p2;",
             sql);
 
@@ -125,7 +125,7 @@ public class JsonColumnWriteGoldenSqlTests
         // null at the path only, matching SQLite's json_set. SQL Server's JSON_MODIFY
         // still removes the member instead.
         Assert.Equal(
-            "UPDATE \"Customers\" SET \"Contact\" = jsonb_set(\"Contact\", '{City}', 'null'::jsonb) " +
+            "UPDATE \"Customers\" SET \"Contact\" = jsonb_set(\"Contact\", '{\"City\"}', 'null'::jsonb) " +
             "WHERE \"Id\" = @p0;",
             sql);
 
@@ -146,7 +146,7 @@ public class JsonColumnWriteGoldenSqlTests
         // no parameter. (A computed expression that is merely null at runtime, e.g. a
         // nullable column, keeps the COALESCE(to_jsonb(...)) form.)
         Assert.Equal(
-            "UPDATE \"Customers\" SET \"Contact\" = jsonb_set(\"Contact\", '{City}', 'null'::jsonb) " +
+            "UPDATE \"Customers\" SET \"Contact\" = jsonb_set(\"Contact\", '{\"City\"}', 'null'::jsonb) " +
             "WHERE \"Id\" = @p0;",
             sql);
 
@@ -169,7 +169,7 @@ public class JsonColumnWriteGoldenSqlTests
         // path-Set's position and its params number sequentially with the rest.
         Assert.Equal(
             "UPDATE \"Customers\" SET \"Name\" = @p0, " +
-            "\"Contact\" = jsonb_set(\"Contact\", '{City}', COALESCE(to_jsonb(@p1), 'null'::jsonb)), " +
+            "\"Contact\" = jsonb_set(\"Contact\", '{\"City\"}', COALESCE(to_jsonb(@p1), 'null'::jsonb)), " +
             "\"Active\" = @p2 " +
             "WHERE \"Id\" = @p3;",
             sql);
@@ -190,7 +190,7 @@ public class JsonColumnWriteGoldenSqlTests
                 .Set(x => x.Contact.City, x => x.Name)));
 
         Assert.Equal(
-            "UPDATE \"Customers\" SET \"Contact\" = jsonb_set(\"Contact\", '{City}', COALESCE(to_jsonb(\"Name\"), 'null'::jsonb)) " +
+            "UPDATE \"Customers\" SET \"Contact\" = jsonb_set(\"Contact\", '{\"City\"}', COALESCE(to_jsonb(\"Name\"), 'null'::jsonb)) " +
             "WHERE \"Id\" = @p0;",
             sql);
         Assert.Single(parameters);
@@ -249,7 +249,7 @@ public class JsonColumnWriteGoldenSqlTests
             // F1 fix: the insert payload also carries the flattened owned Profile columns; the JSON
             // container column stays excluded (structural gap by design).
             "INSERT INTO \"Customers\" (\"Id\", \"Active\", \"Code\", \"Name\", \"Profile_DisplayName\", \"Profile_VerifiedAt\") VALUES (@p0, @p1, @p2, @p3, @p4, @p5) " +
-            "ON CONFLICT (\"Id\") DO UPDATE SET \"Contact\" = jsonb_set(\"Customers\".\"Contact\", '{City}', COALESCE(to_jsonb(@p6), 'null'::jsonb));",
+            "ON CONFLICT (\"Id\") DO UPDATE SET \"Contact\" = jsonb_set(\"Customers\".\"Contact\", '{\"City\"}', COALESCE(to_jsonb(@p6), 'null'::jsonb));",
             sql);
 
         var p = NpgsqlHarness.Params(chunks[0].Parameters);
@@ -283,7 +283,7 @@ public class JsonColumnWriteGoldenSqlTests
 
         var first = NpgsqlHarness.Normalize(chunks[0].CommandText);
         Assert.Equal(
-            "UPDATE \"Customers\" SET \"Contact\" = jsonb_set(jsonb_set(\"Contact\", '{City}', COALESCE(to_jsonb(@p0), 'null'::jsonb)), '{ZipCode}', COALESCE(to_jsonb(@p1), 'null'::jsonb)) " +
+            "UPDATE \"Customers\" SET \"Contact\" = jsonb_set(jsonb_set(\"Contact\", '{\"City\"}', COALESCE(to_jsonb(@p0), 'null'::jsonb)), '{\"ZipCode\"}', COALESCE(to_jsonb(@p1), 'null'::jsonb)) " +
             "WHERE \"Id\" = @p2;",
             first);
         Assert.Equal(3, chunks[0].Parameters.Count);
@@ -294,5 +294,43 @@ public class JsonColumnWriteGoldenSqlTests
             "WHERE \"Id\" = @p1;",
             second);
         Assert.Equal(2, chunks[1].Parameters.Count);
+    }
+
+    [Fact]
+    public void Path_patch_quotes_whitespace_padded_json_name()
+    {
+        var (sql, parameters) = NpgsqlHarness.GenerateSingle(b => b
+            .Update<WeirdNameCustomer>(op => op
+                .Where(x => x.Id == 1)
+                .Set(x => x.Contact!.City, "Austin")));
+
+        // Bare segment '{ city }' parses in PG as key "city" (whitespace trimmed);
+        // the quoted segment preserves the exact JSON property name.
+        Assert.Equal(
+            "UPDATE \"WeirdNameCustomers\" SET \"Contact\" = jsonb_set(\"Contact\", '{\" city \"}', COALESCE(to_jsonb(@p0), 'null'::jsonb)) " +
+            "WHERE \"Id\" = @p1;",
+            sql);
+        var p = NpgsqlHarness.Params(parameters);
+        Assert.Equal("Austin", p["@p0"]);
+        Assert.Equal(1, p["@p1"]);
+    }
+
+    [Fact]
+    public void Path_patch_quotes_null_json_name()
+    {
+        var (sql, parameters) = NpgsqlHarness.GenerateSingle(b => b
+            .Update<WeirdNameCustomer>(op => op
+                .Where(x => x.Id == 1)
+                .Set(x => x.Contact!.NullValue, "v")));
+
+        // Bare '{null}' is ARRAY[NULL] in PG - an unaddressable path. Quoted, it is
+        // the one-element array containing the string "null".
+        Assert.Equal(
+            "UPDATE \"WeirdNameCustomers\" SET \"Contact\" = jsonb_set(\"Contact\", '{\"null\"}', COALESCE(to_jsonb(@p0), 'null'::jsonb)) " +
+            "WHERE \"Id\" = @p1;",
+            sql);
+        var p = NpgsqlHarness.Params(parameters);
+        Assert.Equal("v", p["@p0"]);
+        Assert.Equal(1, p["@p1"]);
     }
 }

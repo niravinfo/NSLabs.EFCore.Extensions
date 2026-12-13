@@ -33,6 +33,14 @@ public sealed class SqlServerFixture : IAsyncLifetime
         }
         catch (Exception ex)
         {
+            // Local runs skip the live tests when Docker/Testcontainers is
+            // unavailable; in CI that would silently green the whole live gate,
+            // so fail the run instead (GitHub Actions sets CI=true).
+            if (Environment.GetEnvironmentVariable("CI") == "true")
+            {
+                throw;
+            }
+
             UnavailableReason = $"SQL Server test container is unavailable: {ex.Message}";
             await DisposeAsync();
         }

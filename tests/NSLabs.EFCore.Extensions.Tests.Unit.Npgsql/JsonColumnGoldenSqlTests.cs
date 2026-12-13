@@ -219,4 +219,24 @@ public class JsonColumnGoldenSqlTests
         Assert.Equal("no", p["@p2"]);
         Assert.Equal(1, p["@p3"]);
     }
+
+    [Fact]
+    public void Json_string_member_with_int_converter_read_is_cast()
+    {
+        var (sql, parameters) = NpgsqlHarness.GenerateSingle(b => b
+            .Update<ConvertedStringCustomer>(op => op
+                .Where(x => x.Contact!.Code == "5")
+                .Set(x => x.Name, "z")));
+
+        // Domain type is string but the provider type is int: ->> yields text and PG
+        // has no text = integer operator, so the read must CAST to the provider type.
+        // Keying the cast on the domain ClrType emitted a bare comparison PG rejects.
+        Assert.Equal(
+            "UPDATE \"ConvertedStringCustomers\" SET \"Name\" = @p0 " +
+            "WHERE CAST(\"Contact\"->>'Code' AS integer) = @p1;",
+            sql);
+        var p = NpgsqlHarness.Params(parameters);
+        Assert.Equal("z", p["@p0"]);
+        Assert.Equal(5, p["@p1"]);
+    }
 }

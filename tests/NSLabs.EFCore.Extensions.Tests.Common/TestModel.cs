@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
 
 namespace NSLabs.EFCore.Extensions.Tests.Common;
@@ -124,6 +125,8 @@ public class TypedJsonContact
     public TimeOnly At { get; set; }
 
     public TimeSpan Span { get; set; }
+
+    public ulong Big { get; set; }
 }
 
 public class TypedJsonCustomer
@@ -133,6 +136,42 @@ public class TypedJsonCustomer
     public string Name { get; set; } = "";
 
     public TypedJsonContact? Contact { get; set; }
+}
+
+// JSON string member with a non-string provider converter: typed-read CAST must
+// key on the provider type, not the domain string type.
+public class ConvertedStringContact
+{
+    public string? Code { get; set; }
+}
+
+public class ConvertedStringCustomer
+{
+    public int Id { get; set; }
+
+    public string Name { get; set; } = "";
+
+    public ConvertedStringContact? Contact { get; set; }
+}
+
+// JSON names that are not bare identifiers: PostgreSQL path-array segments must be
+// quoted or " city " collapses to city and "null" becomes ARRAY[NULL].
+public class WeirdNameContact
+{
+    [JsonPropertyName(" city ")]
+    public string? City { get; set; }
+
+    [JsonPropertyName("null")]
+    public string? NullValue { get; set; }
+}
+
+public class WeirdNameCustomer
+{
+    public int Id { get; set; }
+
+    public string Name { get; set; } = "";
+
+    public WeirdNameContact? Contact { get; set; }
 }
 
 public class CustomerComp
@@ -191,6 +230,10 @@ public class TestDbContext : DbContext
 
     public DbSet<JsonEnumCustomer> JsonEnumCustomers => Set<JsonEnumCustomer>();
     public DbSet<TypedJsonCustomer> TypedJsonCustomers => Set<TypedJsonCustomer>();
+
+    public DbSet<ConvertedStringCustomer> ConvertedStringCustomers => Set<ConvertedStringCustomer>();
+
+    public DbSet<WeirdNameCustomer> WeirdNameCustomers => Set<WeirdNameCustomer>();
 
     protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
     {
@@ -264,6 +307,24 @@ public class TestDbContext : DbContext
         modelBuilder.Entity<TypedJsonCustomer>(entity =>
         {
             entity.ToTable("TypedJsonCustomers");
+            entity.HasKey(x => x.Id);
+            entity.OwnsOne(x => x.Contact, b => b.ToJson());
+        });
+
+        modelBuilder.Entity<ConvertedStringCustomer>(entity =>
+        {
+            entity.ToTable("ConvertedStringCustomers");
+            entity.HasKey(x => x.Id);
+            entity.OwnsOne(x => x.Contact, b =>
+            {
+                b.ToJson();
+                b.Property(x => x.Code).HasConversion<int>();
+            });
+        });
+
+        modelBuilder.Entity<WeirdNameCustomer>(entity =>
+        {
+            entity.ToTable("WeirdNameCustomers");
             entity.HasKey(x => x.Id);
             entity.OwnsOne(x => x.Contact, b => b.ToJson());
         });
