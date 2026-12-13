@@ -461,14 +461,7 @@ internal static class SetExpressionTranslator
     {
         if (inner is SqlParameterNode)
         {
-            try
-            {
-                return new SqlParameterNode(NormalizeParamValue(Evaluate(convert)));
-            }
-            catch (Exception)
-            {
-                return inner;
-            }
+            return new SqlParameterNode(NormalizeParamValue(Evaluate(convert)));
         }
 
         if (convert.NodeType == ExpressionType.TypeAs)

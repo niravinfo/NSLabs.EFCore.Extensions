@@ -49,14 +49,7 @@ internal static class LinqPredicateTranslator
     {
         if (inner is SqlParameterNode)
         {
-            try
-            {
-                return new SqlParameterNode(Evaluate(convert));
-            }
-            catch (Exception)
-            {
-                return inner;
-            }
+            return new SqlParameterNode(Evaluate(convert));
         }
 
         if (convert.NodeType == ExpressionType.TypeAs)

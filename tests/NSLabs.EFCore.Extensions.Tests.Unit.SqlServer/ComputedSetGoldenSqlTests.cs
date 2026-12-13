@@ -495,4 +495,18 @@ public class ComputedSetGoldenSqlTests
         Assert.IsType<decimal>(p["@p0"]);
         Assert.Equal(2m, p["@p0"]);
     }
+
+    [Fact]
+    public void Captured_conversion_evaluation_failure_propagates_in_set()
+    {
+        var accesses = 0;
+        Func<int> next = () => ++accesses == 1 ? 3 : throw new InvalidOperationException("second access");
+
+        var ex = Assert.ThrowsAny<InvalidOperationException>(() => Harness.GenerateSingle(b => b
+            .Update<Order>(op => op
+                .Where(x => x.OrderNo == "O-1")
+                .Set(x => x.Amount, x => x.Amount + (decimal)(int)next()))));
+
+        Assert.Contains("second access", ex.Message);
+    }
 }

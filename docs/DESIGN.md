@@ -677,9 +677,11 @@ enum type, and parameter operands fold by evaluating the whole Convert
 (decimal)(int)2.9 -> 2m). Comparison conversion keys on the cast target:
 values already in the cast domain pass through, terminal-domain values
 convert through the terminal property (JSON-aware). Emission: SqlServer
-`CAST(x AS float|int|bigint|decimal(18,2)|...)`, Sqlite `CAST(x AS REAL|INTEGER|TEXT)`
-(decimal cast is TEXT, EF's probed Sqlite spelling; library decimal
-comparisons remain plain, not EF's ef_compare form), Npgsql postfix
+`CAST(x AS float|int|bigint|decimal(18,2)|...)`, Sqlite `CAST(x AS REAL|INTEGER|NUMERIC)`
+(decimal cast is NUMERIC: EF's probed TEXT spelling only compares
+correctly with its registered ef_compare function, which this library does
+not register, and raw TEXT comparison is lexical and wrong, for example
+'10' > '3' is false; library decimal comparisons remain plain), Npgsql postfix
 `x::double precision|int|bigint|numeric|...` (EF's CAST-wrapped double-cast
 over JSON reads is emitted as inner CAST + postfix — same semantics).
 User-visible fix: `(double)x.Details.Zone / x.Key2` no longer truncates via

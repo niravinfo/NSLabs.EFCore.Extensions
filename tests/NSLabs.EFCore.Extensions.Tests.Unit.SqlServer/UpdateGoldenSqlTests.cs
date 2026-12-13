@@ -152,4 +152,18 @@ public class UpdateGoldenSqlTests
         Assert.IsType<long>(p["@p1"]);
         Assert.Equal(3L, p["@p1"]);
     }
+
+    [Fact]
+    public void Captured_conversion_evaluation_failure_propagates()
+    {
+        var accesses = 0;
+        Func<int> next = () => ++accesses == 1 ? 3 : throw new InvalidOperationException("second access");
+
+        var ex = Assert.ThrowsAny<InvalidOperationException>(() => Harness.GenerateSingle(b => b
+            .Update<AuditLog>(op => op
+                .Where(x => x.Id > (long)next())
+                .Set(x => x.Created, new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc)))));
+
+        Assert.Contains("second access", ex.Message);
+    }
 }
