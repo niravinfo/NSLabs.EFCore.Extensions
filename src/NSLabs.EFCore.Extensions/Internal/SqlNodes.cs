@@ -123,6 +123,19 @@ internal sealed class SqlCoalesceNode(SqlNode left, SqlNode right) : SqlNode
     public SqlNode Right { get; } = right;
 }
 
+/// <summary>
+/// A boolean used as a SET value (root of a computed SET right-hand side).
+/// SQL Server cannot assign a bare predicate, so its generator renders
+/// CASE WHEN &lt;inner&gt; THEN CAST(1 AS bit) ELSE CAST(0 AS bit) END; SQLite
+/// and PostgreSQL render the bare predicate (their probed EF forms).
+/// Produced only at the SET root (column assignments); JSON patch values
+/// bypass it (TranslatePatchValue).
+/// </summary>
+internal sealed class SqlBoolValueNode(SqlNode inner) : SqlNode
+{
+    public SqlNode Inner { get; } = inner;
+}
+
 internal sealed class SqlMethodCallNode(string method, IReadOnlyList<SqlNode> args) : SqlNode
 {
     public string Method { get; } = method;

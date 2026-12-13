@@ -522,6 +522,7 @@ internal static class SqliteSqlGenerator
         SqlUnaryNode unary => CountDecidedNode(unary.Inner, opOverBudget),
         SqlConditionalNode cond => CountDecidedNode(cond.Test, opOverBudget) + CountDecidedNode(cond.IfTrue, opOverBudget) + CountDecidedNode(cond.IfFalse, opOverBudget),
         SqlCoalesceNode co => CountDecidedNode(co.Left, opOverBudget) + CountDecidedNode(co.Right, opOverBudget),
+        SqlBoolValueNode boolValue => CountDecidedNode(boolValue.Inner, opOverBudget),
         SqlMethodCallNode method => CountDecidedMethodArgs(method, opOverBudget),
         SqlColumnNode => 0,
         SqlBooleanNode => 0,
@@ -693,6 +694,10 @@ internal static class SqliteSqlGenerator
                     sql.Append(", ");
                     Emit(sql, co.Right, entityType, alias);
                     sql.Append(')');
+                    break;
+
+                case SqlBoolValueNode boolValue:
+                    Emit(sql, boolValue.Inner, entityType, alias);
                     break;
 
                 case SqlMethodCallNode method:

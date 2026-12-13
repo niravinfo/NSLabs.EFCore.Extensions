@@ -630,3 +630,19 @@ three providers, matching EF's probed form. No pre-existing goldens churned
 (the mis-emitted shapes were untested). Decimal Math on Sqlite remains a
 documented divergence from EF (EF Sqlite rejects it in queries; SET already
 emitted it and Where now mirrors SET).
+
+
+### 9.5 EF-parity gaps — Phase 3: SET boolean predicates + bool roots (2026-12-13)
+
+Probe: EF `ExecuteUpdate` captures (wrapper-connection capture, matrix doc).
+`SqlBoolValueNode` wraps bool-valued SET roots (LIKE predicates, comparisons,
+AND/OR/NOT roots, bare bool column/JSON/navigation reads) at the SET entry
+point only; ternary tests and logical operands stay predicate-shaped via the
+existing `AsBooleanPredicate`. SqlServer renders `CASE WHEN ... THEN CAST(1 AS bit)
+ELSE CAST(0 AS bit) END` (EF form; EF's `~col` NOT form is deliberately not
+mirrored — the CASE form is bool-correct on bit columns); Sqlite/Npgsql render
+the bare predicate (EF Sqlite `instr(...) > 0` Contains form vs library LIKE is a
+pre-existing retained divergence). JSON per-path patch values bypass wrapping
+(`TranslatePatchValue`); Sqlite's pre-existing SQL-sourced-bool patch guard is
+unchanged. String `Equals` as a SET value converts its parameter through the
+operand terminal (JSON comparison conversion for JSON terminals).

@@ -540,6 +540,7 @@ internal static class SqlServerSqlGenerator
         SqlUnaryNode unary => CountDecidedNode(unary.Inner, opOverBudget),
         SqlConditionalNode cond => CountDecidedNode(cond.Test, opOverBudget) + CountDecidedNode(cond.IfTrue, opOverBudget) + CountDecidedNode(cond.IfFalse, opOverBudget),
         SqlCoalesceNode co => CountDecidedNode(co.Left, opOverBudget) + CountDecidedNode(co.Right, opOverBudget),
+        SqlBoolValueNode boolValue => CountDecidedNode(boolValue.Inner, opOverBudget),
         SqlMethodCallNode method => CountDecidedMethodArgs(method, opOverBudget),
         SqlColumnNode => 0,
         SqlBooleanNode => 0,
@@ -721,6 +722,12 @@ internal static class SqlServerSqlGenerator
                     sql.Append(", ");
                     Emit(sql, co.Right, entityType, alias);
                     sql.Append(')');
+                    break;
+
+                case SqlBoolValueNode boolValue:
+                    sql.Append("CASE WHEN ");
+                    Emit(sql, boolValue.Inner, entityType, alias);
+                    sql.Append(" THEN CAST(1 AS bit) ELSE CAST(0 AS bit) END");
                     break;
 
                 case SqlMethodCallNode method:

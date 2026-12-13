@@ -13,8 +13,40 @@ internal static class SetExpressionTranslator
     {
         ArgumentNullException.ThrowIfNull(valueExpression);
         ArgumentNullException.ThrowIfNull(entityParameter);
+        return AsBoolValue(TranslateNode(valueExpression.Body, entityType, entityParameter));
+    }
+
+    // JSON per-path patch values bypass bool-root wrapping: the patch
+    // functions take the value expression as-is (BoolValue wrapping there
+    // would change the stored JSON representation). Column assignments use
+    // Translate above.
+    internal static SqlNode TranslatePatchValue(LambdaExpression valueExpression, IEntityType entityType, ParameterExpression entityParameter)
+    {
+        ArgumentNullException.ThrowIfNull(valueExpression);
+        ArgumentNullException.ThrowIfNull(entityParameter);
         return TranslateNode(valueExpression.Body, entityType, entityParameter);
     }
+
+    // A bool-valued SET root (LIKE predicate, comparison, AND/OR/NOT root,
+    // bare bool column/JSON/navigation read) is wrapped so SQL Server
+    // receives a value form instead of a bare predicate (SqlBoolValueNode).
+    // Nested occurrences (ternary tests, logical operands) are already
+    // predicate-shaped via AsBooleanPredicate and stay unwrapped.
+    private static SqlNode AsBoolValue(SqlNode node) => node switch
+    {
+        SqlLikeNode => new SqlBoolValueNode(AsBooleanPredicate(node)),
+        SqlBinaryNode binary when binary.Operator is SqlBinaryOperator.Equal or SqlBinaryOperator.NotEqual
+            or SqlBinaryOperator.LessThan or SqlBinaryOperator.LessThanOrEqual
+            or SqlBinaryOperator.GreaterThan or SqlBinaryOperator.GreaterThanOrEqual
+            or SqlBinaryOperator.And or SqlBinaryOperator.Or => new SqlBoolValueNode(AsBooleanPredicate(node)),
+        SqlNotNode => new SqlBoolValueNode(AsBooleanPredicate(node)),
+        SqlBooleanNode => new SqlBoolValueNode(node),
+        SqlColumnNode column when IsBoolClrType(column.Property.ClrType) => new SqlBoolValueNode(AsBooleanPredicate(node)),
+        SqlJsonValueNode json when IsBoolClrType(json.ScalarProperty.ClrType) => new SqlBoolValueNode(AsBooleanPredicate(node)),
+        SqlNavigationNode navigation when SqlOperand.TerminalProperty(navigation) is { } terminal && IsBoolClrType(terminal.ClrType)
+            => new SqlBoolValueNode(AsBooleanPredicate(node)),
+        _ => node
+    };
 
     private static SqlNode TranslateNode(Expression node, IEntityType entityType, ParameterExpression entityParameter)
         => node switch
@@ -271,6 +303,33 @@ internal static class SetExpressionTranslator
         {
             switch (call.Method.Name)
             {
+                case "Contains" when call.Object is not null && call.Arguments.Count == 1:
+                {
+                    var pattern = Evaluate(call.Arguments[0]) as string;
+                    if (pattern is null) throw new NotSupportedException("string.Contains with null pattern is not supported in computed SET expressions.");
+                    var target = TranslateNode(call.Object, entityType, entityParameter);
+                    return new SqlLikeNode(target, SqlOperand.TerminalProperty(target), pattern, SqlLikeKind.Contains);
+                }
+                case "StartsWith" when call.Object is not null && call.Arguments.Count == 1:
+                {
+                    var pattern = Evaluate(call.Arguments[0]) as string;
+                    if (pattern is null) throw new NotSupportedException("string.StartsWith with null pattern is not supported in computed SET expressions.");
+                    var target = TranslateNode(call.Object, entityType, entityParameter);
+                    return new SqlLikeNode(target, SqlOperand.TerminalProperty(target), pattern, SqlLikeKind.StartsWith);
+                }
+                case "EndsWith" when call.Object is not null && call.Arguments.Count == 1:
+                {
+                    var pattern = Evaluate(call.Arguments[0]) as string;
+                    if (pattern is null) throw new NotSupportedException("string.EndsWith with null pattern is not supported in computed SET expressions.");
+                    var target = TranslateNode(call.Object, entityType, entityParameter);
+                    return new SqlLikeNode(target, SqlOperand.TerminalProperty(target), pattern, SqlLikeKind.EndsWith);
+                }
+                case "Equals" when call.Object is not null && call.Arguments.Count == 1:
+                {
+                    var target = TranslateNode(call.Object, entityType, entityParameter);
+                    var value = NormalizeParamValue(Evaluate(call.Arguments[0]));
+                    return new SqlBinaryNode(SqlBinaryOperator.Equal, target, new SqlParameterNode(ConvertBoolEqualsParameter(target, value)));
+                }
                 case "ToUpper" when call.Object is not null && call.Arguments.Count == 0:
                     return new SqlMethodCallNode("UPPER", [TranslateNode(call.Object, entityType, entityParameter)]);
                 case "ToLower" when call.Object is not null && call.Arguments.Count == 0:
@@ -346,6 +405,24 @@ internal static class SetExpressionTranslator
 
         throw new NotSupportedException(
             $"Method '{call.Method.DeclaringType?.Name}.{call.Method.Name}' is not supported in computed SET expressions. Supported: string.ToUpper, ToLower, Trim, TrimStart, TrimEnd, Substring, Replace, Concat, Math.Abs, Ceiling, Floor, Round, Truncate, Min, Max, and x.Prop.Length.");
+    }
+
+    private static object? ConvertBoolEqualsParameter(SqlNode operand, object? value)
+    {
+        if (value is null)
+        {
+            return value;
+        }
+
+        var terminal = SqlOperand.TerminalProperty(operand);
+        if (terminal is null || (Nullable.GetUnderlyingType(terminal.ClrType) ?? terminal.ClrType) != typeof(string))
+        {
+            return value;
+        }
+
+        return terminal.DeclaringType.GetContainerColumnName() is not null
+            ? ModelBinder.ConvertJsonComparisonParameter(terminal, value)
+            : ModelBinder.ConvertToProvider(terminal, value);
     }
 
     private static SqlNode AddOne(SqlNode node)

@@ -145,4 +145,40 @@ public class EfParityExecutionTests : SqlServerTestBase
         Assert.Equal("Austin!", row.Name);
         Assert.Equal("C1-x", row.Code);
     }
+
+    [Fact]
+    public async Task BareBoolContains_updates_bool_column()
+    {
+        RequireDatabase();
+        await SeedAsync();
+
+        await using (var ctx = Fixture.CreateContext())
+        {
+            var result = await ctx.BulkExecuteAsync(b => b.Update<Customer>(op => op
+                .Where(x => x.Id == 8801)
+                .Set(x => x.Active, x => x.Contact.City.Contains("Aus"))));
+            Assert.Equal(1, result.TotalRowsAffected);
+        }
+
+        await using var verify = Fixture.CreateContext();
+        Assert.True((await verify.Customers.AsNoTracking().SingleAsync(x => x.Id == 8801)).Active);
+    }
+
+    [Fact]
+    public async Task TernaryContains_updates_int_and_string_targets()
+    {
+        RequireDatabase();
+        await SeedAsync();
+
+        await using (var ctx = Fixture.CreateContext())
+        {
+            var result = await ctx.BulkExecuteAsync(b => b.Update<Customer>(op => op
+                .Where(x => x.Id == 8802)
+                .Set(x => x.Name, x => x.Contact.City.Contains("Aus") ? "yes" : "no")));
+            Assert.Equal(1, result.TotalRowsAffected);
+        }
+
+        await using var verify = Fixture.CreateContext();
+        Assert.Equal("no", (await verify.Customers.AsNoTracking().SingleAsync(x => x.Id == 8802)).Name);
+    }
 }

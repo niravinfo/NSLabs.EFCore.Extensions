@@ -433,6 +433,7 @@ internal static class NpgsqlSqlGenerator
         SqlUnaryNode unary => CountParameterNodes(unary.Inner),
         SqlConditionalNode cond => CountParameterNodes(cond.Test) + CountParameterNodes(cond.IfTrue) + CountParameterNodes(cond.IfFalse),
         SqlCoalesceNode co => CountParameterNodes(co.Left) + CountParameterNodes(co.Right),
+        SqlBoolValueNode boolValue => CountParameterNodes(boolValue.Inner),
         SqlMethodCallNode method => CountMethodArgs(method),
         SqlColumnNode => 0,
         SqlBooleanNode => 0,
@@ -632,6 +633,10 @@ internal static class NpgsqlSqlGenerator
                     sql.Append(", ");
                     Emit(sql, co.Right, entityType, alias);
                     sql.Append(')');
+                    break;
+
+                case SqlBoolValueNode boolValue:
+                    Emit(sql, boolValue.Inner, entityType, alias);
                     break;
 
                 case SqlMethodCallNode method:

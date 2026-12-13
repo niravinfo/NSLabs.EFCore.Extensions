@@ -403,7 +403,7 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
                 ModelBinder.EnsureWritable(target.Property);
                 if (valueExpression is not null)
                 {
-                    var sqlNode = SetExpressionTranslator.Translate(valueExpression, entityType, valueExpression.Parameters[0]);
+                    var sqlNode = SetExpressionTranslator.TranslatePatchValue(valueExpression, entityType, valueExpression.Parameters[0]);
                     ValidateComputedAssignmentType(target.Property, valueExpression);
                     NormalizeComputedParameters(sqlNode);
                     operation.Assignments.Add(new BoundAssignment
@@ -573,7 +573,7 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
                 ModelBinder.EnsureWritable(target.Property);
                 if (valueExpression is not null)
                 {
-                    var sqlNode = SetExpressionTranslator.Translate(valueExpression, entityType, valueExpression.Parameters[0]);
+                    var sqlNode = SetExpressionTranslator.TranslatePatchValue(valueExpression, entityType, valueExpression.Parameters[0]);
                     ValidateComputedAssignmentType(target.Property, valueExpression);
                     NormalizeComputedParameters(sqlNode);
                     operation.Assignments.Add(new BoundAssignment
