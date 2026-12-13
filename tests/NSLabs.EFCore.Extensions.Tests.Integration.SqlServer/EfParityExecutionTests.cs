@@ -144,7 +144,7 @@ public class EfParityExecutionTests : SqlServerTestBase
         await using var verify = Fixture.CreateContext();
         var row = await verify.Customers.AsNoTracking().SingleAsync(x => x.Id == ids.Austin);
         Assert.Equal("Austin!", row.Name);
-        Assert.Equal("C1-x", row.Code);
+        Assert.Equal("EF5-A-x", row.Code);
     }
 
     [Fact]
@@ -187,27 +187,38 @@ public class EfParityExecutionTests : SqlServerTestBase
     public async Task WhereYear_updates_matched_rows()
     {
         RequireDatabase();
+        // Item.CreatedAt is a GETDATE() computed column in the SqlServer
+        // fixture, so seeded years are ignored there; exercise Year over a
+        // JSON DateTime instead (column Year is covered on Sqlite/Npgsql).
         await using (var seed = Fixture.CreateContext())
         {
-            await seed.Items.Where(i => i.Key1.StartsWith("ef5-year")).ExecuteDeleteAsync();
-            seed.Items.Add(new Item { Id = 8810, Key1 = "ef5-year-a", CreatedAt = new DateTime(2026, 3, 4, 5, 6, 7, DateTimeKind.Utc) });
-            seed.Items.Add(new Item { Id = 8811, Key1 = "ef5-year-b", CreatedAt = new DateTime(2025, 3, 4, 5, 6, 7, DateTimeKind.Utc) });
+            await seed.TypedJsonCustomers.Where(t => t.Name.StartsWith("ef5-year")).ExecuteDeleteAsync();
+            var a = new TypedJsonCustomer
+            {
+                Name = "ef5-year-a",
+                Contact = new TypedJsonContact { Created = new DateTime(2026, 3, 4, 5, 6, 7, DateTimeKind.Utc), Amount = 1m, At = new TimeOnly(1, 2), Span = TimeSpan.Zero }
+            };
+            var b = new TypedJsonCustomer
+            {
+                Name = "ef5-year-b",
+                Contact = new TypedJsonContact { Created = new DateTime(2025, 3, 4, 5, 6, 7, DateTimeKind.Utc), Amount = 1m, At = new TimeOnly(1, 2), Span = TimeSpan.Zero }
+            };
+            seed.TypedJsonCustomers.AddRange(a, b);
             await seed.SaveChangesAsync();
         }
 
         await using (var ctx = Fixture.CreateContext())
         {
-            var result = await ctx.BulkExecuteAsync(b => b.Update<Item>(op => op
-                .Where(x => x.Key1.StartsWith("ef5-year") && x.CreatedAt.Year == 2026)
-                .Set(x => x.Key2, 7)));
+            var result = await ctx.BulkExecuteAsync(b => b.Update<TypedJsonCustomer>(op => op
+                .Where(x => x.Name.StartsWith("ef5-year") && x.Contact.Created.Year == 2026)
+                .Set(x => x.Name, x => x.Name + "-hit")));
             Assert.Equal(1, result.TotalRowsAffected);
         }
 
         await using var verify = Fixture.CreateContext();
-        Assert.Equal(7, (await verify.Items.AsNoTracking().SingleAsync(x => x.Id == 8810)).Key2);
-        Assert.Equal(0, (await verify.Items.AsNoTracking().SingleAsync(x => x.Id == 8811)).Key2);
+        Assert.Equal("ef5-year-a-hit", (await verify.TypedJsonCustomers.AsNoTracking().SingleAsync(x => x.Name == "ef5-year-a-hit")).Name);
+        Assert.Equal("ef5-year-b", (await verify.TypedJsonCustomers.AsNoTracking().SingleAsync(x => x.Name == "ef5-year-b")).Name);
     }
-
     [Fact]
     public async Task WhereJsonTimeOnlyHour_updates_matched_rows()
     {

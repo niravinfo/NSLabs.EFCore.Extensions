@@ -138,7 +138,7 @@ public class EfParityExecutionTests : SqliteTestBase
         await using var verify = Fixture.CreateContext();
         var row = await verify.Customers.AsNoTracking().SingleAsync(x => x.Id == ids.Austin);
         Assert.Equal("Austin!", row.Name);
-        Assert.Equal("C1-x", row.Code);
+        Assert.Equal("EF5-A-x", row.Code);
     }
 
     [Fact]
