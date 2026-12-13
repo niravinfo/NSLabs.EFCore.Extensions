@@ -379,7 +379,7 @@ samples/
 
 ## 9. Appendix: nested computed SET (navigations, flattened, JSON) - implemented
 
-Branch `feat/computed-set-navigations` (2026-12-06, issue niravinfo/notes#32). User-facing
+Branch `feat/computed-set-navigations` (2026-12-06). User-facing
 behavior and limitations are documented in `README.md` ("Nested computed SET"); this
 appendix records the verified internals: EF metadata accessors, the cache-lifetime
 policy, per-provider JSON patch shapes, and the upsert flattened-columns fix.

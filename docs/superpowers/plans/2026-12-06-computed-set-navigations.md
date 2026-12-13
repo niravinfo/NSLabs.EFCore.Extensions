@@ -9,7 +9,6 @@
 **Tech Stack:** .NET 10/11, EF Core relational metadata (`IEntityType`, `IComplexProperty`, `INavigation`, `IForeignKey`, runtime annotations, JSON mapping), System.Text.Json (whole-document serialization), xUnit, BenchmarkDotNet + repo's `benchmarks.yml` same-runner A/B workflow.
 
 **Spec:** `docs/superpowers/specs/2026-12-06-nested-computed-set-design.md` (approved; read it first; the "Caching & lifetime" section is binding).
-**Issue:** niravinfo/notes#32 (report back when done).
 **Branch:** `feat/computed-set-navigations` (exists, from `main`).
 
 ## Global Constraints
@@ -330,7 +329,7 @@ Binding rules (pinned): whole-container Set binds container property, serializes
 **Files:**
 - Modify: `README.md` (three tiers with examples, null semantics, JSON serializer defaults, non-goals)
 - Modify: `docs/DESIGN.md` (appendix: verified EF JSON metadata accessors, JSON patch merge shape per provider, cache-lifetime policy with the annotation/CWT decision, note that Strategy B is superseded for this feature)
-- Draft comment for niravinfo/notes#32; **present to the human for approval; do not post**
+- Draft progress comment; **present to the human for approval; do not post**
 
 - [ ] **Step 1: Update docs** per the design doc's behavior section; include the benchmark table from Task 9 and the cache-lifetime policy.
 - [ ] **Step 2: Full sweep**; all four unit projects + integration per Task 10. PASS.
