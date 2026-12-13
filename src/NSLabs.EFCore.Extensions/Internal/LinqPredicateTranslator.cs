@@ -241,19 +241,19 @@ internal static class LinqPredicateTranslator
                     {
                         var pattern = Evaluate(call.Arguments[0]) as string;
                         if (pattern is null) throw new NotSupportedException("string.Contains with null pattern is not supported. Use == null check.");
-                        return new SqlLikeNode(property, pattern, SqlLikeKind.Contains);
+                        return new SqlLikeNode(new SqlColumnNode(property), property, pattern, SqlLikeKind.Contains);
                     }
                     case "StartsWith" when call.Arguments.Count == 1:
                     {
                         var pattern = Evaluate(call.Arguments[0]) as string;
                         if (pattern is null) throw new NotSupportedException("string.StartsWith with null pattern is not supported.");
-                        return new SqlLikeNode(property, pattern, SqlLikeKind.StartsWith);
+                        return new SqlLikeNode(new SqlColumnNode(property), property, pattern, SqlLikeKind.StartsWith);
                     }
                     case "EndsWith" when call.Arguments.Count == 1:
                     {
                         var pattern = Evaluate(call.Arguments[0]) as string;
                         if (pattern is null) throw new NotSupportedException("string.EndsWith with null pattern is not supported.");
-                        return new SqlLikeNode(property, pattern, SqlLikeKind.EndsWith);
+                        return new SqlLikeNode(new SqlColumnNode(property), property, pattern, SqlLikeKind.EndsWith);
                     }
                     case "Equals" when call.Arguments.Count == 1:
                     {
@@ -293,7 +293,7 @@ internal static class LinqPredicateTranslator
                 if (TryResolvePredicateProperty(matchArg, entityType, entityParameter) is { } prop)
                 {
                     var pattern = Evaluate(patternArg) as string ?? throw new NotSupportedException("EF.Functions.Like pattern must be a constant string.");
-                    return new SqlLikeNode(prop, pattern, SqlLikeKind.Like);
+                    return new SqlLikeNode(new SqlColumnNode(prop), prop, pattern, SqlLikeKind.Like);
                 }
             }
         }
@@ -320,7 +320,7 @@ internal static class LinqPredicateTranslator
                     if (collection is null) throw new NotSupportedException("Contains collection is null.");
                     var values = new List<object?>();
                     foreach (var v in collection) values.Add(ModelBinder.ConvertToProvider(prop, v));
-                    return new SqlInNode(prop, values);
+                    return new SqlInNode(new SqlColumnNode(prop), prop, values);
                 }
             }
 
@@ -344,7 +344,7 @@ internal static class LinqPredicateTranslator
                     if (collection is null) throw new NotSupportedException("Contains source is null.");
                     var values = new List<object?>();
                     foreach (var v in collection) values.Add(ModelBinder.ConvertToProvider(prop, v));
-                    return new SqlInNode(prop, values);
+                    return new SqlInNode(new SqlColumnNode(prop), prop, values);
                 }
             }
         }

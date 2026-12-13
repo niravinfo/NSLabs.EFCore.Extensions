@@ -87,6 +87,17 @@ internal sealed class SqlNullCheckNode(IProperty property, bool isNotNull) : Sql
 
     public static SqlNullCheckNode ForNavigation(SqlNavigationNode navigation, bool isNotNull)
         => new(null!, isNotNull) { Navigation = navigation };
+
+    /// <summary>
+    /// When set, the IS [NOT] NULL applies to this arbitrary operand expression
+    /// (method call, arithmetic, date part, ...) instead of a column; Property
+    /// is then unused. Produced for closure operands of IsNullOrEmpty-style
+    /// helpers whose operand is not a bare member.
+    /// </summary>
+    public SqlNode? Operand { get; init; }
+
+    public static SqlNullCheckNode ForOperand(SqlNode operand, bool isNotNull)
+        => new(null!, isNotNull) { Operand = operand };
 }
 
 internal sealed class SqlUnaryNode(SqlUnaryOperator op, SqlNode inner) : SqlNode
@@ -127,9 +138,11 @@ internal enum SqlLikeKind
     Like
 }
 
-internal sealed class SqlLikeNode(IProperty property, object? patternValue, SqlLikeKind kind, bool negated = false) : SqlNode
+internal sealed class SqlLikeNode(SqlNode operand, IProperty? scalarProperty, object? patternValue, SqlLikeKind kind, bool negated = false) : SqlNode
 {
-    public IProperty Property { get; } = property;
+    public SqlNode Operand { get; } = operand;
+
+    public IProperty? ScalarProperty { get; } = scalarProperty;
 
     public object? PatternValue { get; } = patternValue;
 
@@ -138,9 +151,11 @@ internal sealed class SqlLikeNode(IProperty property, object? patternValue, SqlL
     public bool Negated { get; } = negated;
 }
 
-internal sealed class SqlInNode(IProperty property, IReadOnlyList<object?> values, bool negated = false) : SqlNode
+internal sealed class SqlInNode(SqlNode operand, IProperty? scalarProperty, IReadOnlyList<object?> values, bool negated = false) : SqlNode
 {
-    public IProperty Property { get; } = property;
+    public SqlNode Operand { get; } = operand;
+
+    public IProperty? ScalarProperty { get; } = scalarProperty;
 
     public IReadOnlyList<object?> Values { get; } = values;
 
@@ -197,4 +212,27 @@ internal sealed class SqlJsonValueNode(string containerColumnName, string jsonPa
     public string JsonPath { get; } = jsonPath;
 
     public IProperty ScalarProperty { get; } = scalarProperty;
+}
+
+/// <summary>
+/// Terminal-property extraction for generalized operands: the scalar property
+/// a node ultimately reads, when it has one (column, JSON scalar, navigation
+/// inner, bool column). Computed operands (method calls, parameters,
+/// arithmetic) have no terminal property and return null. Used for IN/LIKE
+/// null-expansion typing and parameter conversion keying.
+/// </summary>
+internal static class SqlOperand
+{
+    public static IProperty? TerminalProperty(SqlNode node) => node switch
+    {
+        SqlColumnNode column => column.Property,
+        SqlBooleanNode boolean => boolean.Property,
+        SqlJsonValueNode json => json.ScalarProperty,
+        SqlNavigationNode navigation => TerminalProperty(navigation.Inner),
+        SqlNullCheckNode nullCheck when nullCheck.Operand is not null => TerminalProperty(nullCheck.Operand),
+        SqlNullCheckNode nullCheck when nullCheck.JsonValue is not null => TerminalProperty(nullCheck.JsonValue),
+        SqlNullCheckNode nullCheck when nullCheck.Navigation is not null => TerminalProperty(nullCheck.Navigation),
+        SqlNullCheckNode nullCheck => nullCheck.Property,
+        _ => null
+    };
 }

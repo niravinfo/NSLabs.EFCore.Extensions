@@ -436,15 +436,15 @@ internal static class NpgsqlSqlGenerator
         SqlMethodCallNode method => CountMethodArgs(method),
         SqlColumnNode => 0,
         SqlBooleanNode => 0,
-        SqlNullCheckNode => 0,
-        SqlLikeNode => 1,
+        SqlNullCheckNode nullCheck => nullCheck.Operand is not null ? CountParameterNodes(nullCheck.Operand) : 0,
+        SqlLikeNode like => CountParameterNodes(like.Operand) + 1,
         // Always-ANY: one array param per IN (0 for empty/all-null shapes).
         // byte[]-element lists stay multi-param (v1) and cost per non-null value.
-        SqlInNode inNode => LargeListHelper.NonNullCount(inNode.Values) == 0
+        SqlInNode inNode => CountParameterNodes(inNode.Operand) + (LargeListHelper.NonNullCount(inNode.Values) == 0
             ? 0
             : LargeListHelper.IsByteArrayElementList(inNode.Values)
                 ? LargeListHelper.NonNullCount(inNode.Values)
-                : 1,
+                : 1),
         SqlIsEmptyNode => 0,
         // Same recursion semantics as the other providers' counting walks: navigation
         // subqueries contribute whatever their inner expression costs (0 today).
@@ -595,6 +595,11 @@ internal static class NpgsqlSqlGenerator
                     // to the subquery result (NULL when no related row matches).
                     EmitNavigation(sql, navNull, entityType, alias);
                     sql.Append(nullCheck.IsNotNull ? " IS NOT NULL" : " IS NULL");
+                    break;
+
+                case SqlNullCheckNode { Operand: { } operandNull } operandNullCheck:
+                    Emit(sql, operandNull, entityType, alias);
+                    sql.Append(operandNullCheck.IsNotNull ? " IS NOT NULL" : " IS NULL");
                     break;
 
                 case SqlNullCheckNode nullCheck:
@@ -1074,8 +1079,7 @@ internal static class NpgsqlSqlGenerator
 
         private void EmitLike(StringBuilder sql, SqlLikeNode like, IEntityType entityType, string? alias)
         {
-            AppendAlias(sql, alias);
-            sql.Append(Quote(ModelBinder.GetColumnName(like.Property, entityType)));
+            Emit(sql, like.Operand, entityType, alias);
 
             var raw = like.PatternValue as string ?? throw new NotSupportedException("LIKE pattern must be a string.");
             var finalPattern = BuildLikePattern(raw, like.Kind);
@@ -1126,10 +1130,6 @@ internal static class NpgsqlSqlGenerator
             sql.Append(')');
         }
 
-        private string Column(SqlInNode inNode, IEntityType entityType, string? alias)
-            => alias is not null
-                ? Quote(alias) + "." + Quote(ModelBinder.GetColumnName(inNode.Property, entityType))
-                : Quote(ModelBinder.GetColumnName(inNode.Property, entityType));
 
         private void EmitIn(StringBuilder sql, SqlInNode inNode, IEntityType entityType, string? alias)
         {
@@ -1142,13 +1142,14 @@ internal static class NpgsqlSqlGenerator
             }
 
             var (nonNulls, hasNull) = LargeListHelper.PartitionNulls(inNode.Values);
-            var col = Column(inNode, entityType, alias);
+            var scalarProperty = inNode.ScalarProperty;
+            void EmitOperand() => Emit(sql, inNode.Operand, entityType, alias);
 
             if (nonNulls.Count == 0)
             {
                 if (hasNull)
                 {
-                    sql.Append(col).Append(" IS NULL");
+                    EmitOperand(); sql.Append(" IS NULL");
                 }
                 else
                 {
@@ -1161,7 +1162,7 @@ internal static class NpgsqlSqlGenerator
             // OR-expansions are parenthesized: predicate parts are AND-joined bare,
             // so a bare "... OR ... IS NULL" would misbind to its neighbors. The opening
             // paren is written before the core because the destination is the final buffer.
-            var parenthesize = hasNull && inNode.Property.IsNullable;
+            var parenthesize = hasNull && (scalarProperty?.IsNullable ?? true);
             if (parenthesize)
             {
                 sql.Append('(');
@@ -1171,7 +1172,7 @@ internal static class NpgsqlSqlGenerator
             // everything else is one typed array param (always-ANY, §4.3).
             if (LargeListHelper.IsByteArrayElementList(inNode.Values))
             {
-                sql.Append(col).Append(" IN (");
+                EmitOperand(); sql.Append(" IN (");
                 for (var i = 0; i < nonNulls.Count; i++)
                 {
                     if (i > 0) sql.Append(", ");
@@ -1182,27 +1183,28 @@ internal static class NpgsqlSqlGenerator
             }
             else
             {
-                sql.Append(col).Append(" = ANY (");
-                EmitValue(sql, NpgsqlLargeList.BuildTypedArray(inNode.Property, nonNulls));
+                EmitOperand(); sql.Append(" = ANY (");
+                EmitValue(sql, NpgsqlLargeList.BuildTypedArray(inNode.ScalarProperty!, nonNulls));
                 sql.Append(')');
             }
 
             if (parenthesize)
             {
-                sql.Append(" OR ").Append(col).Append(" IS NULL)");
+                sql.Append(" OR "); EmitOperand(); sql.Append(" IS NULL)");
             }
         }
 
         private void EmitInNegated(StringBuilder sql, SqlInNode inNode, IEntityType entityType, string? alias)
         {
             var (nonNulls, hasNull) = LargeListHelper.PartitionNulls(inNode.Values);
-            var col = Column(inNode, entityType, alias);
+            var scalarProperty = inNode.ScalarProperty;
+            void EmitOperand() => Emit(sql, inNode.Operand, entityType, alias);
 
             if (nonNulls.Count == 0)
             {
                 if (hasNull)
                 {
-                    sql.Append(col).Append(" IS NOT NULL");
+                    EmitOperand(); sql.Append(" IS NOT NULL");
                 }
                 else
                 {
@@ -1214,8 +1216,8 @@ internal static class NpgsqlSqlGenerator
 
             // Same leading-paren trick as EmitIn: the OR-expansion wraps the core,
             // so its '(' has to land in the buffer before the core is emitted.
-            var andNullExpansion = hasNull && inNode.Property.IsNullable;
-            var orExpansion = !hasNull && inNode.Property.IsNullable;
+            var andNullExpansion = hasNull && (scalarProperty?.IsNullable ?? true);
+            var orExpansion = !hasNull && (scalarProperty?.IsNullable ?? true);
             if (orExpansion)
             {
                 sql.Append('(');
@@ -1223,7 +1225,7 @@ internal static class NpgsqlSqlGenerator
 
             if (LargeListHelper.IsByteArrayElementList(inNode.Values))
             {
-                sql.Append(col).Append(" NOT IN (");
+                EmitOperand(); sql.Append(" NOT IN (");
                 for (var i = 0; i < nonNulls.Count; i++)
                 {
                     if (i > 0) sql.Append(", ");
@@ -1234,18 +1236,18 @@ internal static class NpgsqlSqlGenerator
             }
             else
             {
-                sql.Append("NOT (").Append(col).Append(" = ANY (");
-                EmitValue(sql, NpgsqlLargeList.BuildTypedArray(inNode.Property, nonNulls));
+                sql.Append("NOT ("); EmitOperand(); sql.Append(" = ANY (");
+                EmitValue(sql, NpgsqlLargeList.BuildTypedArray(inNode.ScalarProperty!, nonNulls));
                 sql.Append("))");
             }
 
             if (andNullExpansion)
             {
-                sql.Append(" AND ").Append(col).Append(" IS NOT NULL");
+                sql.Append(" AND "); EmitOperand(); sql.Append(" IS NOT NULL");
             }
             else if (orExpansion)
             {
-                sql.Append(" OR ").Append(col).Append(" IS NULL)");
+                sql.Append(" OR "); EmitOperand(); sql.Append(" IS NULL)");
             }
         }
 

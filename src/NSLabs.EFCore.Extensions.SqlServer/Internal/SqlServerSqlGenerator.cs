@@ -543,9 +543,9 @@ internal static class SqlServerSqlGenerator
         SqlMethodCallNode method => CountDecidedMethodArgs(method, opOverBudget),
         SqlColumnNode => 0,
         SqlBooleanNode => 0,
-        SqlNullCheckNode => 0,
-        SqlLikeNode => 1,
-        SqlInNode inNode => LargeListHelper.DecidedInCost(inNode, LargeListThreshold, opOverBudget),
+        SqlNullCheckNode nullCheck => nullCheck.Operand is not null ? CountDecidedNode(nullCheck.Operand, opOverBudget) : 0,
+        SqlLikeNode like => CountDecidedNode(like.Operand, opOverBudget) + 1,
+        SqlInNode inNode => LargeListHelper.DecidedInCost(inNode, LargeListThreshold, opOverBudget) + CountDecidedNode(inNode.Operand, opOverBudget),
         SqlIsEmptyNode => 0,
         // Correlated subquery: join columns come from EF metadata, so it costs 0 parameters
         // (whatever its inner expression costs is recursed into).
@@ -684,6 +684,11 @@ internal static class SqlServerSqlGenerator
                     // to the subquery result (NULL when no related row matches).
                     EmitNavigation(sql, navNull, entityType, alias);
                     sql.Append(nullCheck.IsNotNull ? " IS NOT NULL" : " IS NULL");
+                    break;
+
+                case SqlNullCheckNode { Operand: { } operandNull } operandNullCheck:
+                    Emit(sql, operandNull, entityType, alias);
+                    sql.Append(operandNullCheck.IsNotNull ? " IS NOT NULL" : " IS NULL");
                     break;
 
                 case SqlNullCheckNode nullCheck:
@@ -1085,8 +1090,7 @@ internal static class SqlServerSqlGenerator
 
         private void EmitLike(StringBuilder sql, SqlLikeNode like, IEntityType entityType, string? alias)
         {
-            AppendAlias(sql, alias);
-            sql.Append(Quote(ModelBinder.GetColumnName(like.Property, entityType)));
+            Emit(sql, like.Operand, entityType, alias);
 
             var raw = like.PatternValue as string ?? throw new NotSupportedException("LIKE pattern must be a string.");
             var finalPattern = BuildLikePattern(raw, like.Kind);
@@ -1157,13 +1161,14 @@ internal static class SqlServerSqlGenerator
             }
 
             var (nonNulls, hasNull) = LargeListHelper.PartitionNulls(inNode.Values);
-            var col = $"{WithAlias(alias)}{Quote(ModelBinder.GetColumnName(inNode.Property, entityType))}";
+            var scalarProperty = inNode.ScalarProperty;
+            void EmitOperand() => Emit(sql, inNode.Operand, entityType, alias);
 
             if (nonNulls.Count == 0)
             {
                 if (hasNull)
                 {
-                    sql.Append(col).Append(" IS NULL");
+                    EmitOperand(); sql.Append(" IS NULL");
                 }
                 else
                 {
@@ -1176,7 +1181,7 @@ internal static class SqlServerSqlGenerator
             // OR-expansions are parenthesized: predicate parts are AND-joined bare,
             // so a bare "... OR ... IS NULL" would misbind to its neighbors. The opening
             // paren is written before the core because the destination is the final buffer.
-            var parenthesize = hasNull && inNode.Property.IsNullable;
+            var parenthesize = hasNull && (scalarProperty?.IsNullable ?? true);
             if (parenthesize)
             {
                 sql.Append('(');
@@ -1185,7 +1190,7 @@ internal static class SqlServerSqlGenerator
             if (!UseFastIn(inNode, nonNulls.Count))
             {
                 // EF Core pattern: manual loop vs string.Join+Select; avoids enumerator alloc for IN lists
-                sql.Append(col).Append(" IN (");
+                EmitOperand(); sql.Append(" IN (");
                 for (var i = 0; i < nonNulls.Count; i++)
                 {
                     if (i > 0)
@@ -1200,25 +1205,25 @@ internal static class SqlServerSqlGenerator
             }
             else
             {
-                EmitOpenJson(sql, col, inNode.Property, nonNulls);
+                EmitOpenJson(sql, inNode.Operand, entityType, alias, scalarProperty!, nonNulls);
             }
 
             if (parenthesize)
             {
-                sql.Append(" OR ").Append(col).Append(" IS NULL)");
+                sql.Append(" OR "); EmitOperand(); sql.Append(" IS NULL)");
             }
         }
 
         // Single-param OPENJSON predicate. Typed WITH when the converted domain is
         // exactly known; untyped default-schema fallback (`[v].[value]`) otherwise -
         // untyped is always result-identical via implicit conversion, only less seekable.
-        private void EmitOpenJson(StringBuilder sql, string col, IProperty property, List<object?> nonNulls)
+        private void EmitOpenJson(StringBuilder sql, SqlNode operand, IEntityType entityType, string? alias, IProperty property, List<object?> nonNulls)
         {
             var json = LargeListHelper.BuildJsonArray(nonNulls);
             var withType = SqlServerLargeList.OpenJsonWithType(property, nonNulls);
 
-            sql.Append(col)
-                .Append(" IN (SELECT ")
+            Emit(sql, operand, entityType, alias);
+            sql.Append(" IN (SELECT ")
                 .Append(withType is null ? "[v].[value]" : "[v].[Value]")
                 .Append(" FROM OPENJSON(");
             EmitValue(sql, json);
@@ -1233,13 +1238,13 @@ internal static class SqlServerSqlGenerator
             }
         }
 
-        private void EmitOpenJsonNegated(StringBuilder sql, string col, IProperty property, List<object?> nonNulls)
+        private void EmitOpenJsonNegated(StringBuilder sql, SqlNode operand, IEntityType entityType, string? alias, IProperty property, List<object?> nonNulls)
         {
             var json = LargeListHelper.BuildJsonArray(nonNulls);
             var withType = SqlServerLargeList.OpenJsonWithType(property, nonNulls);
 
-            sql.Append(col)
-                .Append(" NOT IN (SELECT ")
+            Emit(sql, operand, entityType, alias);
+            sql.Append(" NOT IN (SELECT ")
                 .Append(withType is null ? "[v].[value]" : "[v].[Value]")
                 .Append(" FROM OPENJSON(");
             EmitValue(sql, json);
@@ -1257,13 +1262,14 @@ internal static class SqlServerSqlGenerator
         private void EmitInNegated(StringBuilder sql, SqlInNode inNode, IEntityType entityType, string? alias)
         {
             var (nonNulls, hasNull) = LargeListHelper.PartitionNulls(inNode.Values);
-            var col = $"{WithAlias(alias)}{Quote(ModelBinder.GetColumnName(inNode.Property, entityType))}";
+            var scalarProperty = inNode.ScalarProperty;
+            void EmitOperand() => Emit(sql, inNode.Operand, entityType, alias);
 
             if (nonNulls.Count == 0)
             {
                 if (hasNull)
                 {
-                    sql.Append(col).Append(" IS NOT NULL");
+                    EmitOperand(); sql.Append(" IS NOT NULL");
                 }
                 else
                 {
@@ -1275,8 +1281,8 @@ internal static class SqlServerSqlGenerator
 
             // Same leading-paren trick as EmitIn: the OR-expansion wraps the core,
             // so its '(' has to land in the buffer before the core is emitted.
-            var andNullExpansion = hasNull && inNode.Property.IsNullable;
-            var orExpansion = !hasNull && inNode.Property.IsNullable;
+            var andNullExpansion = hasNull && (scalarProperty?.IsNullable ?? true);
+            var orExpansion = !hasNull && (scalarProperty?.IsNullable ?? true);
             if (orExpansion)
             {
                 sql.Append('(');
@@ -1284,7 +1290,7 @@ internal static class SqlServerSqlGenerator
 
             if (!UseFastIn(inNode, nonNulls.Count))
             {
-                sql.Append(col).Append(" NOT IN (");
+                EmitOperand(); sql.Append(" NOT IN (");
                 for (var i = 0; i < nonNulls.Count; i++)
                 {
                     if (i > 0)
@@ -1299,16 +1305,16 @@ internal static class SqlServerSqlGenerator
             }
             else
             {
-                EmitOpenJsonNegated(sql, col, inNode.Property, nonNulls);
+                EmitOpenJsonNegated(sql, inNode.Operand, entityType, alias, scalarProperty!, nonNulls);
             }
 
             if (andNullExpansion)
             {
-                sql.Append(" AND ").Append(col).Append(" IS NOT NULL");
+                sql.Append(" AND "); EmitOperand(); sql.Append(" IS NOT NULL");
             }
             else if (orExpansion)
             {
-                sql.Append(" OR ").Append(col).Append(" IS NULL)");
+                sql.Append(" OR "); EmitOperand(); sql.Append(" IS NULL)");
             }
         }
 

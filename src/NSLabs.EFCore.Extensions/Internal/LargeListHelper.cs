@@ -95,9 +95,9 @@ internal static class LargeListHelper
         SqlMethodCallNode method => SlowCountMethodArgs(method),
         SqlColumnNode => 0,
         SqlBooleanNode => 0,
-        SqlNullCheckNode => 0,
-        SqlLikeNode => 1,
-        SqlInNode inNode => NonNullCount(inNode.Values),
+        SqlNullCheckNode nullCheck => nullCheck.Operand is not null ? SlowCountNode(nullCheck.Operand) : 0,
+        SqlLikeNode like => SlowCountNode(like.Operand) + 1,
+        SqlInNode inNode => NonNullCount(inNode.Values) + SlowCountNode(inNode.Operand),
         SqlIsEmptyNode => 0,
         // Same recursion semantics as the provider CountDecidedNode walks: a navigation
         // subquery's params (if a later tier ever puts one inside nav.Inner) are counted,
