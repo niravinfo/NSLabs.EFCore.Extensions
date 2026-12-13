@@ -1,4 +1,5 @@
 using System.Linq.Expressions;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
 
 namespace NSLabs.EFCore.Extensions.Internal;
@@ -233,7 +234,7 @@ internal static class LinqPredicateTranslator
         // string instance: Contains / StartsWith / EndsWith / Equals
         if (call.Method.DeclaringType == typeof(string))
         {
-            if (TryResolvePredicateProperty(call.Object, entityType, entityParameter) is { } property)
+            if (call.Object is not null && TryResolveHelperOperand(call.Object, entityType, entityParameter) is { } resolved)
             {
                 switch (call.Method.Name)
                 {
@@ -241,41 +242,41 @@ internal static class LinqPredicateTranslator
                     {
                         var pattern = Evaluate(call.Arguments[0]) as string;
                         if (pattern is null) throw new NotSupportedException("string.Contains with null pattern is not supported. Use == null check.");
-                        return new SqlLikeNode(new SqlColumnNode(property), property, pattern, SqlLikeKind.Contains);
+                        return new SqlLikeNode(resolved.Operand, resolved.Terminal, pattern, SqlLikeKind.Contains);
                     }
                     case "StartsWith" when call.Arguments.Count == 1:
                     {
                         var pattern = Evaluate(call.Arguments[0]) as string;
                         if (pattern is null) throw new NotSupportedException("string.StartsWith with null pattern is not supported.");
-                        return new SqlLikeNode(new SqlColumnNode(property), property, pattern, SqlLikeKind.StartsWith);
+                        return new SqlLikeNode(resolved.Operand, resolved.Terminal, pattern, SqlLikeKind.StartsWith);
                     }
                     case "EndsWith" when call.Arguments.Count == 1:
                     {
                         var pattern = Evaluate(call.Arguments[0]) as string;
                         if (pattern is null) throw new NotSupportedException("string.EndsWith with null pattern is not supported.");
-                        return new SqlLikeNode(new SqlColumnNode(property), property, pattern, SqlLikeKind.EndsWith);
+                        return new SqlLikeNode(resolved.Operand, resolved.Terminal, pattern, SqlLikeKind.EndsWith);
                     }
                     case "Equals" when call.Arguments.Count == 1:
                     {
                         var value = Evaluate(call.Arguments[0]);
-                        var converted = ModelBinder.ConvertToProvider(property, value);
-                        return new SqlBinaryNode(SqlBinaryOperator.Equal, new SqlColumnNode(property), new SqlParameterNode(converted));
+                        var converted = ConvertHelperParameter(resolved.Operand, resolved.Terminal, value, resolved.ResultType);
+                        return new SqlBinaryNode(SqlBinaryOperator.Equal, resolved.Operand, new SqlParameterNode(converted));
                     }
                 }
             }
 
             // static string.IsNullOrEmpty / IsNullOrWhiteSpace
             if (call.Method.IsStatic && call.Object is null && call.Arguments.Count == 1
-                && TryResolvePredicateProperty(call.Arguments[0], entityType, entityParameter) is { } prop)
+                && TryResolveHelperOperand(call.Arguments[0], entityType, entityParameter) is { } resolvedNull)
             {
                 switch (call.Method.Name)
                 {
                     case "IsNullOrEmpty":
-                        return new SqlBinaryNode(SqlBinaryOperator.Or, new SqlNullCheckNode(prop, isNotNull: false), new SqlBinaryNode(SqlBinaryOperator.Equal, new SqlColumnNode(prop), new SqlParameterNode(""))) ;
+                        return new SqlBinaryNode(SqlBinaryOperator.Or, SqlNullCheckNode.ForOperand(resolvedNull.Operand, isNotNull: false), new SqlBinaryNode(SqlBinaryOperator.Equal, resolvedNull.Operand, new SqlParameterNode(""))) ;
                     case "IsNullOrWhiteSpace":
-                        // (col IS NULL OR LTRIM(RTRIM(col)) = '')
-                        var trimmed = new SqlMethodCallNode("TRIM", [new SqlColumnNode(prop)]);
-                        return new SqlBinaryNode(SqlBinaryOperator.Or, new SqlNullCheckNode(prop, isNotNull: false), new SqlBinaryNode(SqlBinaryOperator.Equal, trimmed, new SqlParameterNode("")));
+                        // (operand IS NULL OR LTRIM(RTRIM(operand)) = '')
+                        var trimmed = new SqlMethodCallNode("TRIM", [resolvedNull.Operand]);
+                        return new SqlBinaryNode(SqlBinaryOperator.Or, SqlNullCheckNode.ForOperand(resolvedNull.Operand, isNotNull: false), new SqlBinaryNode(SqlBinaryOperator.Equal, trimmed, new SqlParameterNode("")));
                 }
             }
         }
@@ -290,10 +291,10 @@ internal static class LinqPredicateTranslator
                 // Arguments: [DbFunctions, matchExpression, pattern]
                 var matchArg = call.Arguments.Count == 3 ? call.Arguments[1] : call.Arguments[0];
                 var patternArg = call.Arguments.Count == 3 ? call.Arguments[2] : call.Arguments[1];
-                if (TryResolvePredicateProperty(matchArg, entityType, entityParameter) is { } prop)
+                if (TryResolveHelperOperand(matchArg, entityType, entityParameter) is { } resolved)
                 {
                     var pattern = Evaluate(patternArg) as string ?? throw new NotSupportedException("EF.Functions.Like pattern must be a constant string.");
-                    return new SqlLikeNode(new SqlColumnNode(prop), prop, pattern, SqlLikeKind.Like);
+                    return new SqlLikeNode(resolved.Operand, resolved.Terminal, pattern, SqlLikeKind.Like);
                 }
             }
         }
@@ -314,13 +315,13 @@ internal static class LinqPredicateTranslator
             {
                 var collectionExpr = UnwrapImplicit(call.Object);
                 var itemExpr = call.Arguments[0];
-                if (!ReferencesEntity(collectionExpr, entityParameter) && ReferencesEntity(itemExpr, entityParameter) && TryResolvePredicateProperty(itemExpr, entityType, entityParameter) is { } prop)
+                if (!ReferencesEntity(collectionExpr, entityParameter) && ReferencesEntity(itemExpr, entityParameter) && TryResolveHelperOperand(itemExpr, entityType, entityParameter) is { } resolved)
                 {
                     var collection = Evaluate(collectionExpr) as System.Collections.IEnumerable;
                     if (collection is null) throw new NotSupportedException("Contains collection is null.");
                     var values = new List<object?>();
-                    foreach (var v in collection) values.Add(ModelBinder.ConvertToProvider(prop, v));
-                    return new SqlInNode(new SqlColumnNode(prop), prop, values);
+                    foreach (var v in collection) values.Add(ConvertHelperParameter(resolved.Operand, resolved.Terminal, v, resolved.ResultType));
+                    return new SqlInNode(resolved.Operand, resolved.Terminal, values);
                 }
             }
 
@@ -338,13 +339,13 @@ internal static class LinqPredicateTranslator
 
                 var sourceExpr = UnwrapImplicit(call.Arguments[0]);
                 var itemExpr = call.Arguments[1];
-                if (!ReferencesEntity(sourceExpr, entityParameter) && ReferencesEntity(itemExpr, entityParameter) && TryResolvePredicateProperty(itemExpr, entityType, entityParameter) is { } prop)
+                if (!ReferencesEntity(sourceExpr, entityParameter) && ReferencesEntity(itemExpr, entityParameter) && TryResolveHelperOperand(itemExpr, entityType, entityParameter) is { } resolved)
                 {
                     var collection = Evaluate(sourceExpr) as System.Collections.IEnumerable;
                     if (collection is null) throw new NotSupportedException("Contains source is null.");
                     var values = new List<object?>();
-                    foreach (var v in collection) values.Add(ModelBinder.ConvertToProvider(prop, v));
-                    return new SqlInNode(new SqlColumnNode(prop), prop, values);
+                    foreach (var v in collection) values.Add(ConvertHelperParameter(resolved.Operand, resolved.Terminal, v, resolved.ResultType));
+                    return new SqlInNode(resolved.Operand, resolved.Terminal, values);
                 }
             }
         }
@@ -359,59 +360,53 @@ internal static class LinqPredicateTranslator
     }
 
     // Resolves a predicate-helper operand (string receiver, IsNullOrEmpty
-    // argument, EF.Functions.Like match, or collection.Contains item) to its
-    // scalar property: a direct root member (fast path, unchanged semantics) or
-    // a flattened nested chain (x.Details.City), which binds the same column the
-    // equality path binds. Returns null for non-entity-rooted operands so the
-    // caller falls through to the existing unsupported-method diagnostic.
-    // JSON scalars and whole containers throw naming the actual shape instead:
-    // SqlLikeNode/SqlInNode host plain columns only, so a JSON receiver is a loud
-    // limitation rather than a silent miss.
-    private static IProperty? TryResolvePredicateProperty(Expression? expression, IEntityType entityType, ParameterExpression entityParameter)
+    // argument, EF.Functions.Like match, or collection.Contains item) by
+    // translating it with the general predicate translator: direct columns,
+    // flattened members, JSON scalars, and composed value expressions all
+    // resolve the same way comparisons resolve them (closure). Returns null
+    // for non-entity-rooted operands so callers fall through to the existing
+    // unsupported-method diagnostic. Navigation and whole-container operands
+    // surface Translate's named diagnostics.
+    private static (SqlNode Operand, IProperty? Terminal, Type ResultType)? TryResolveHelperOperand(
+        Expression? expression, IEntityType entityType, ParameterExpression entityParameter)
     {
-        // Unwrap implicit conversions (e.g. Convert(x.Member) for a nullable
-        // element type against a non-nullable column) so the §4.1 null-drop rule
-        // for non-nullable columns stays reachable on nested members too. The
-        // reverse (List<int> vs int? member) does not compile, so no other
-        // convertible shape can occur.
         while (expression is UnaryExpression { NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked } convert)
         {
             expression = convert.Operand;
         }
 
-        if (expression is not MemberExpression member)
+        if (expression is null || !ReferencesEntity(expression, entityParameter))
         {
             return null;
         }
 
-        if (member.Expression == entityParameter)
+        var operand = Translate(expression, entityType, entityParameter);
+        return (operand, SqlOperand.TerminalProperty(operand), expression.Type);
+    }
+
+    // Parameter conversion for helper operands, keyed on result-vs-terminal
+    // type match: a computed operand (e.g. a date part over a DateTime
+    // terminal) carries values already in the result domain, so converting
+    // through the terminal property would corrupt them. JSON terminals
+    // (identified by their container column) convert through the JSON
+    // comparison helper, exactly like JSON comparisons.
+    private static object? ConvertHelperParameter(SqlNode operand, IProperty? terminal, object? value, Type resultType)
+    {
+        if (value is null || terminal is null)
         {
-            return ResolveProperty(member, entityType);
+            return value;
         }
 
-        if (!ReferencesEntity(member, entityParameter))
+        var resultClr = Nullable.GetUnderlyingType(resultType) ?? resultType;
+        var terminalClr = Nullable.GetUnderlyingType(terminal.ClrType) ?? terminal.ClrType;
+        if (resultClr != terminalClr)
         {
-            return null;
+            return value;
         }
 
-        var chain = new List<System.Reflection.MemberInfo>(2);
-        if (!EntityMemberResolver.TryExtractMemberChain(member, entityParameter, chain))
-        {
-            return null;
-        }
-
-        var resolution = EntityMemberResolver.ResolveChain(entityType, chain);
-        return resolution.Kind switch
-        {
-            MemberResolutionKind.ScalarColumn => resolution.ScalarProperty,
-            MemberResolutionKind.ReferenceNavigation or MemberResolutionKind.CollectionNavigation
-                => throw CreateNavigationInPredicateException(entityType, chain, resolution),
-            MemberResolutionKind.JsonScalar
-                => throw new NotSupportedException($"JSON member '{member}' cannot be used with this predicate helper; string, collection-IN and EF.Functions.Like predicates on JSON members are not supported yet. Use an equality or relational comparison on the JSON member instead."),
-            MemberResolutionKind.ComplexMember
-                => throw WholeContainerInPredicateException(ChainDisplay(entityType, chain), resolution),
-            _ => null
-        };
+        return terminal.DeclaringType.GetContainerColumnName() is not null
+            ? ModelBinder.ConvertJsonComparisonParameter(terminal, value)
+            : ModelBinder.ConvertToProvider(terminal, value);
     }
 
     private static string ChainDisplay(IEntityType entityType, IReadOnlyList<System.Reflection.MemberInfo> chain)

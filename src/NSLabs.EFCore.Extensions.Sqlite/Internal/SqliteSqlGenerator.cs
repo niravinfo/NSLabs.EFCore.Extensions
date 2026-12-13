@@ -1177,6 +1177,34 @@ internal static class SqliteSqlGenerator
             return LargeListHelper.UseFastInPath(nonNullCount, flippable, LargeListThreshold, opOverBudget);
         }
 
+        private void EmitInValue(StringBuilder sql, SqlInNode inNode, object? value)
+        {
+            if (inNode.Operand is SqlJsonValueNode json
+                && TryFormatJsonComparisonParameter(json.ScalarProperty, value, out var formatted))
+            {
+                EmitValue(sql, formatted);
+                return;
+            }
+
+            EmitValue(sql, value);
+        }
+
+        private static List<object?> FormatJsonInValues(SqlInNode inNode, List<object?> nonNulls)
+        {
+            if (inNode.Operand is not SqlJsonValueNode json)
+            {
+                return nonNulls;
+            }
+
+            var formatted = new List<object?>(nonNulls.Count);
+            for (var i = 0; i < nonNulls.Count; i++)
+            {
+                formatted.Add(TryFormatJsonComparisonParameter(json.ScalarProperty, nonNulls[i], out var f) ? f : nonNulls[i]);
+            }
+
+            return formatted;
+        }
+
         private void EmitIn(StringBuilder sql, SqlInNode inNode, IEntityType entityType, string? alias)
         {
             // The translator never sets SqlInNode.Negated (negation arrives as SqlNotNode);
@@ -1220,14 +1248,14 @@ internal static class SqliteSqlGenerator
                 for (var i = 0; i < nonNulls.Count; i++)
                 {
                     if (i > 0) sql.Append(", ");
-                    EmitValue(sql, nonNulls[i]);
+                    EmitInValue(sql, inNode, nonNulls[i]);
                 }
 
                 sql.Append(')');
             }
             else
             {
-                var json = LargeListHelper.BuildJsonArray(nonNulls);
+                var json = LargeListHelper.BuildJsonArray(FormatJsonInValues(inNode, nonNulls));
                 EmitOperand(); sql.Append(" IN (SELECT \"i\".\"value\" FROM json_each(");
                 EmitValue(sql, json);
                 sql.Append(") AS \"i\")");
@@ -1274,14 +1302,14 @@ internal static class SqliteSqlGenerator
                 for (var i = 0; i < nonNulls.Count; i++)
                 {
                     if (i > 0) sql.Append(", ");
-                    EmitValue(sql, nonNulls[i]);
+                    EmitInValue(sql, inNode, nonNulls[i]);
                 }
 
                 sql.Append(')');
             }
             else
             {
-                var json = LargeListHelper.BuildJsonArray(nonNulls);
+                var json = LargeListHelper.BuildJsonArray(FormatJsonInValues(inNode, nonNulls));
                 EmitOperand(); sql.Append(" NOT IN (SELECT \"i\".\"value\" FROM json_each(");
                 EmitValue(sql, json);
                 sql.Append(") AS \"i\")");

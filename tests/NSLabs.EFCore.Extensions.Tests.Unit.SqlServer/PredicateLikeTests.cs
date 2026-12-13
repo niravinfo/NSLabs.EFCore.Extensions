@@ -195,15 +195,13 @@ public class PredicateLikeTests
     }
 
     [Fact]
-    public void Json_string_helper_throws_naming_the_json_member()
+    public void Json_string_helper_renders_like_on_json_member()
     {
-        var ex = Assert.Throws<NotSupportedException>(() => Harness.GenerateSingle(b => b.Update<Customer>(op => op
+        var (sql, _) = Harness.GenerateSingle(b => b.Update<Customer>(op => op
             .Where(x => x.Contact!.City!.Contains("a"))
-            .Set(x => x.Name, "n"))));
+            .Set(x => x.Name, "n")));
 
-        Assert.Contains("JSON member", ex.Message);
-        Assert.Contains("x.Contact.City", ex.Message);
-        Assert.DoesNotContain("is not part of the EF model", ex.Message);
+        Assert.Contains("JSON_VALUE([Contact], '$.City') LIKE @p", sql);
     }
 
     // Review item 10: whole-container null checks reached the "not part of the

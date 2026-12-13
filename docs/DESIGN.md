@@ -592,3 +592,21 @@ Guards (deliberate limitations, each with its reason):
 
 Unchanged by this work: per-path writes, scalar columns, predicates, computed SET, upsert
 INSERT payloads (JSON containers still excluded there), chunking and telemetry.
+
+### 9.3 EF-parity gaps — Phase 1: JSON/closure predicate helpers (2026-12-13)
+
+Probe matrix: `docs/superpowers/probes/2026-12-13-ef-parity-matrix.md` (EF 10.0.15 + 11.0.0,
+all providers, offline query + ExecuteUpdate captures).
+`SqlLikeNode`/`SqlInNode` now host an arbitrary operand node (generalized
+`Translate()` result) plus the terminal scalar property; `SqlNullCheckNode`
+gained an operand form for `IsNullOrEmpty`-style helpers over computed/JSON
+operands. Parameter counting is recursive (`operand cost + pattern/IN cost`
+in `LargeListHelper.SlowCountNode` and every generator walk) — the previous
+flat `SqlLikeNode => 1` assumed param-free member operands. IN parameter
+conversion keys on result-vs-terminal type match (`ConvertHelperParameter`):
+computed operands carry result-domain values, JSON terminals convert through
+`ConvertJsonComparisonParameter`. SQLite formats JSON TimeOnly/TimeSpan IN
+values through EF's JSON writer (`FormatJsonInValues`), mirroring binary
+comparisons. Composition closure (computed operands such as `ToUpper()`
+receivers) lands with Phase 2, when the predicate translator gains those
+value shapes.

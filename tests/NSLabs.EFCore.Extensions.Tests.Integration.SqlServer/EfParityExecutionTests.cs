@@ -1,0 +1,90 @@
+using Microsoft.EntityFrameworkCore;
+
+namespace NSLabs.EFCore.Extensions.Tests.Integration.SqlServer;
+
+// Phase 1 (EF-parity gaps): JSON operands in Where predicate helpers execute
+// against a real SQLite database. CI-run tier (golden unit tests pin emission).
+public class EfParityExecutionTests : SqlServerTestBase
+{
+    public EfParityExecutionTests(SqlServerFixture fixture) : base(fixture) { }
+
+    private async Task SeedAsync()
+    {
+        await using var seed = Fixture.CreateContext();
+        await seed.Customers.ExecuteDeleteAsync();
+        seed.Customers.Add(new Customer
+        {
+            Id = 8801, Code = "C1", Name = "one",
+            Contact = new ContactInfo { Email = "a@x.io", City = "Austin", ZipCode = 78701 }
+        });
+        seed.Customers.Add(new Customer
+        {
+            Id = 8802, Code = "C2", Name = "two",
+            Contact = new ContactInfo { Email = "b@x.io", City = "Boston", ZipCode = 21201 }
+        });
+        seed.Customers.Add(new Customer
+        {
+            Id = 8803, Code = "C3", Name = "three",
+            Contact = new ContactInfo { Email = "c@x.io", City = null, ZipCode = 0 }
+        });
+        seed.Customers.Add(new Customer { Id = 8804, Code = "C4", Name = "four", Contact = null });
+        await seed.SaveChangesAsync();
+    }
+
+    [Fact]
+    public async Task JsonIn_predicate_updates_matched_rows()
+    {
+        RequireDatabase();
+        await SeedAsync();
+        var zips = new[] { 78701, 99999 };
+
+        await using (var ctx = Fixture.CreateContext())
+        {
+            var result = await ctx.BulkExecuteAsync(b => b.Update<Customer>(op => op
+                .Where(x => zips.Contains(x.Contact.ZipCode))
+                .Set(x => x.Name, "in-matched")));
+            Assert.Equal(1, result.TotalRowsAffected);
+        }
+
+        await using var verify = Fixture.CreateContext();
+        Assert.Equal("in-matched", (await verify.Customers.AsNoTracking().SingleAsync(x => x.Id == 8801)).Name);
+        Assert.Equal("two", (await verify.Customers.AsNoTracking().SingleAsync(x => x.Id == 8802)).Name);
+    }
+
+    [Fact]
+    public async Task JsonContains_predicate_updates_matched_rows()
+    {
+        RequireDatabase();
+        await SeedAsync();
+
+        await using (var ctx = Fixture.CreateContext())
+        {
+            var result = await ctx.BulkExecuteAsync(b => b.Update<Customer>(op => op
+                .Where(x => x.Contact.City.Contains("Aus"))
+                .Set(x => x.Code, "like")));
+            Assert.Equal(1, result.TotalRowsAffected);
+        }
+
+        await using var verify = Fixture.CreateContext();
+        Assert.Equal("like", (await verify.Customers.AsNoTracking().SingleAsync(x => x.Id == 8801)).Code);
+    }
+
+    [Fact]
+    public async Task JsonIsNullOrEmpty_predicate_updates_null_and_missing()
+    {
+        RequireDatabase();
+        await SeedAsync();
+
+        await using (var ctx = Fixture.CreateContext())
+        {
+            var result = await ctx.BulkExecuteAsync(b => b.Update<Customer>(op => op
+                .Where(x => string.IsNullOrEmpty(x.Contact.City))
+                .Set(x => x.Name, "empty")));
+            Assert.Equal(2, result.TotalRowsAffected);
+        }
+
+        await using var verify = Fixture.CreateContext();
+        Assert.Equal("empty", (await verify.Customers.AsNoTracking().SingleAsync(x => x.Id == 8803)).Name);
+        Assert.Equal("empty", (await verify.Customers.AsNoTracking().SingleAsync(x => x.Id == 8804)).Name);
+    }
+}
