@@ -143,4 +143,133 @@ public class EfParityPredicateGoldenSqlTests
             .Set(x => x.Key3, 1))));
         Assert.Contains("navigation", ex.Message);
     }
+
+    [Fact]
+    public void WhereArithJson_renders_arithmetic_over_json_value()
+    {
+        var (sql, _) = Harness.GenerateSingle(b => b.Update<Customer>(op => op
+            .Where(x => x.Contact.ZipCode + 1 > 5)
+            .Set(x => x.Name, "n")));
+        Assert.Contains("CAST(JSON_VALUE([Contact], '$.ZipCode') AS int) + @p", sql);
+    }
+
+    [Fact]
+    public void WhereMathAbsDirect_renders_abs()
+    {
+        var (sql, _) = Harness.GenerateSingle(b => b.Update<Item>(op => op
+            .Where(x => Math.Abs(x.Key2) > 3)
+            .Set(x => x.Key3, 1)));
+        Assert.Contains("ABS([Key2]) > @p", sql);
+    }
+
+    [Fact]
+    public void WhereMathAbsJsonDecimal_renders_abs_over_json_value()
+    {
+        var (sql, _) = Harness.GenerateSingle(b => b.Update<TypedJsonCustomer>(op => op
+            .Where(x => Math.Abs(x.Contact.Amount) > 3m)
+            .Set(x => x.Name, "n")));
+        Assert.Contains("ABS(CAST(JSON_VALUE([Contact], '$.Amount') AS decimal(18,2))) > @p", sql);
+    }
+
+    [Fact]
+    public void WhereStringToUpperDirect_renders_upper()
+    {
+        var (sql, _) = Harness.GenerateSingle(b => b.Update<Item>(op => op
+            .Where(x => x.Key1.ToUpper() == "X")
+            .Set(x => x.Key3, 1)));
+        Assert.Contains("UPPER([Key1]) = @p", sql);
+    }
+
+    [Fact]
+    public void WhereStringLengthDirectAndJson_renders_len()
+    {
+        var (sql1, _) = Harness.GenerateSingle(b => b.Update<Item>(op => op
+            .Where(x => x.Key1.Length > 3)
+            .Set(x => x.Key3, 1)));
+        Assert.Contains("LEN([Key1]) > @p", sql1);
+
+        var (sql2, _) = Harness.GenerateSingle(b => b.Update<Customer>(op => op
+            .Where(x => x.Contact.City.Length > 3)
+            .Set(x => x.Name, "n")));
+        Assert.Contains("LEN(JSON_VALUE([Contact], '$.City')) > @p", sql2);
+    }
+
+    [Fact]
+    public void WhereNegate_renders_unary_minus()
+    {
+        var (sql, _) = Harness.GenerateSingle(b => b.Update<Item>(op => op
+            .Where(x => -x.Key2 < 3)
+            .Set(x => x.Key3, 1)));
+        Assert.Contains("-[Key2] < @p", sql);
+    }
+
+    [Fact]
+    public void WhereCoalesce_renders_coalesce()
+    {
+        var (sql, _) = Harness.GenerateSingle(b => b.Update<Item>(op => op
+            .Where(x => (x.Details.City ?? "x") == "y")
+            .Set(x => x.Key3, 1)));
+        Assert.Contains("COALESCE([Details_City], @p", sql);
+    }
+
+    [Fact]
+    public void ClosureToUpperContains_renders_like_over_upper()
+    {
+        var (sql, _) = Harness.GenerateSingle(b => b.Update<Item>(op => op
+            .Where(x => x.Key1.ToUpper().Contains("A"))
+            .Set(x => x.Key3, 1)));
+        Assert.Contains("UPPER([Key1]) LIKE @p", sql);
+    }
+
+    [Fact]
+    public void ClosureInOverArith_renders_in_over_arithmetic()
+    {
+        var sixes = new[] { 6 };
+        var (sql, _) = Harness.GenerateSingle(b => b.Update<Item>(op => op
+            .Where(x => sixes.Contains(x.Key2 + 1))
+            .Set(x => x.Key3, 1)));
+        Assert.Contains("([Key2] + @p1) IN (@p2)", sql);
+    }
+
+    [Fact]
+    public void ConcatWhereJson_renders_coalesce_wrapped_plus()
+    {
+        var (sql, _) = Harness.GenerateSingle(b => b.Update<Customer>(op => op
+            .Where(x => x.Contact.City + "a" == "x")
+            .Set(x => x.Name, "n")));
+        Assert.Contains("COALESCE(JSON_VALUE([Contact], '$.City'),", sql);
+        Assert.Contains(" + @p", sql);
+    }
+
+    [Fact]
+    public void ConcatWhereMethod_renders_trim_plus()
+    {
+        var (sql, _) = Harness.GenerateSingle(b => b.Update<Item>(op => op
+            .Where(x => x.Key1.Trim() + "a" == "x")
+            .Set(x => x.Key3, 1)));
+        Assert.Contains("LTRIM(RTRIM([Key1])) + @p", sql);
+    }
+
+    [Fact]
+    public void ConcatSetJson_renders_coalesce_wrapped_plus()
+    {
+        var (sql, _) = Harness.GenerateSingle(b => b.Update<Customer>(op => op
+            .Where(x => x.Id == 1)
+            .Set(x => x.Name, x => x.Contact.City + "a")));
+        Assert.Contains("COALESCE(JSON_VALUE([Contact], '$.City'),", sql);
+    }
+
+    [Fact]
+    public void ConcatSetMethodAndNested_render_plus_chain()
+    {
+        var (sql, _) = Harness.GenerateSingle(b => b.Update<Item>(op => op
+            .Where(x => x.Id == 1)
+            .Set(x => x.Key1, x => x.Key1.Trim() + "a")));
+        Assert.Contains("LTRIM(RTRIM([Key1])) + @p", sql);
+
+        var (sql2, _) = Harness.GenerateSingle(b => b.Update<Item>(op => op
+            .Where(x => x.Id == 1)
+            .Set(x => x.Key1, x => x.Key1 + x.Details.Street + "a")));
+        Assert.Contains("([Key1] + [Details_Street]) + @p", sql2);
+    }
 }

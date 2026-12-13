@@ -175,30 +175,18 @@ public class JsonColumnGoldenSqlTests
 
     // Review fix round 1, Important 2: a JSON scalar is terminal; a member hanging
     // off it must not silently truncate the chain.
+    // EF-parity Phase 2: Length on a JSON string scalar renders LENGTH over
+    // the JSON read instead of silently truncating the member chain.
     [Fact]
-    public void Json_scalar_followed_by_member_throws()
+    public void Json_scalar_Length_renders_length_over_json_value()
     {
-        var ex = Record.Exception(() => Harness.GenerateSingle(b => b
+        var (sql, _) = Harness.GenerateSingle(b => b
             .Update<Customer>(op => op
                 .Where(x => x.Contact.City.Length == 3)
-                .Set(x => x.Name, "a"))));
+                .Set(x => x.Name, "a")));
 
-        Assert.IsType<InvalidOperationException>(ex);
-        Assert.Contains("is not part of the EF model", ex.Message);
-        Assert.Contains("Length", ex.Message);
-
-        var longChain = Record.Exception(() => Harness.GenerateSingle(b => b
-            .Update<Customer>(op => op
-                .Where(x => x.Contact.City.Length > 3 && x.Id == 1)
-                .Set(x => x.Name, "a"))));
-
-        Assert.IsType<InvalidOperationException>(longChain);
-        Assert.Contains("is not part of the EF model", longChain.Message);
+        Assert.Contains("LEN(JSON_VALUE([Contact], '$.City')) = @p", sql);
     }
-
-    // Enum-as-string JSON scalar: EF stores "Shipped" (text) in the JSON document, so the
-    // comparison parameter must go through the property's value converter, exactly like a
-    // column comparison; a raw enum parameter can never match the stored text.
     [Fact]
     public void Json_enum_as_string_equality_in_Where_converts_parameter()
     {

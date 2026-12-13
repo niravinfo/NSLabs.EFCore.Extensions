@@ -918,11 +918,10 @@ internal static class SqliteSqlGenerator
 
         private void EmitArithmetic(StringBuilder sql, SqlBinaryNode node, IEntityType entityType, string? alias)
         {
-            // String concat uses || in SQLite
-            var stringConcat = node.Operator == SqlBinaryOperator.Add && IsStringConcat(node, entityType);
+            var stringConcat = node.Operator == SqlBinaryOperator.Add && IsStringConcat(node);
 
             sql.Append('(');
-            Emit(sql, node.Left, entityType, alias);
+            EmitConcatOperand(sql, node.Left, entityType, alias, stringConcat);
             if (stringConcat)
             {
                 sql.Append(" || ");
@@ -932,20 +931,46 @@ internal static class SqliteSqlGenerator
                 sql.Append(' ').Append(RenderArithmetic(node.Operator)).Append(' ');
             }
 
-            Emit(sql, node.Right, entityType, alias);
+            EmitConcatOperand(sql, node.Right, entityType, alias, stringConcat);
             sql.Append(')');
         }
 
-        private static bool IsStringConcat(SqlBinaryNode node, IEntityType entityType)
+        // EF wraps a direct JSON string operand of string concat in
+        // COALESCE(read, '') (probe matrix); other operands keep NULL
+        // propagation through ||, matching EF.
+        private void EmitConcatOperand(StringBuilder sql, SqlNode operand, IEntityType entityType, string? alias, bool stringConcat)
         {
-            // Heuristic: if either side is string-typed column or string parameter
-            if (node.Left is SqlColumnNode lc && lc.Property.ClrType == typeof(string)) return true;
-            if (node.Right is SqlColumnNode rc && rc.Property.ClrType == typeof(string)) return true;
-            if (node.Left is SqlParameterNode lp && lp.Value is string) return true;
-            if (node.Right is SqlParameterNode rp && rp.Value is string) return true;
-            // Also check method call that returns string? simplified
-            return false;
+            if (stringConcat && operand is SqlJsonValueNode)
+            {
+                sql.Append("COALESCE(");
+                Emit(sql, operand, entityType, alias);
+                sql.Append(", ");
+                EmitValue(sql, "");
+                sql.Append(')');
+                return;
+            }
+
+            Emit(sql, operand, entityType, alias);
         }
+
+        private static bool IsStringConcat(SqlBinaryNode node)
+            => node.Operator == SqlBinaryOperator.Add && (IsStringTyped(node.Left) || IsStringTyped(node.Right));
+
+        // Recursive string-typed recognition: columns, JSON string reads,
+        // string parameters, string-returning methods, nested concats, and
+        // coalesces over string left operands. (The previous direct-child
+        // heuristic mis-emitted arithmetic '+' for JSON/method/nested concat.)
+        private static bool IsStringTyped(SqlNode node) => node switch
+        {
+            SqlColumnNode column => (Nullable.GetUnderlyingType(column.Property.ClrType) ?? column.Property.ClrType) == typeof(string),
+            SqlJsonValueNode json => (Nullable.GetUnderlyingType(json.ScalarProperty.ClrType) ?? json.ScalarProperty.ClrType) == typeof(string),
+            SqlParameterNode parameter => parameter.Value is string,
+            SqlMethodCallNode method => method.Method is "UPPER" or "LOWER" or "TRIM" or "LTRIM" or "RTRIM" or "SUBSTRING" or "REPLACE" or "CONCAT",
+            SqlBinaryNode binary when binary.Operator == SqlBinaryOperator.Add => IsStringTyped(binary.Left) || IsStringTyped(binary.Right),
+            SqlCoalesceNode coalesce => IsStringTyped(coalesce.Left),
+            SqlNavigationNode navigation => IsStringTyped(navigation.Inner),
+            _ => false
+        };
 
         private void EmitUnary(StringBuilder sql, SqlUnaryNode unary, IEntityType entityType, string? alias)
         {

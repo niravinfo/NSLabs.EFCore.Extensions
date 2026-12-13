@@ -610,3 +610,23 @@ values through EF's JSON writer (`FormatJsonInValues`), mirroring binary
 comparisons. Composition closure (computed operands such as `ToUpper()`
 receivers) lands with Phase 2, when the predicate translator gains those
 value shapes.
+
+
+### 9.4 EF-parity gaps — Phase 2: Where value expressions + concat fix (2026-12-13)
+
+Probe matrix: `docs/superpowers/probes/2026-12-13-ef-parity-matrix.md`.
+The predicate translator mirrors the SET translator's value shapes: arithmetic
+(`+`, `-`, `*`, `/`, `%`), Math (`Abs/Ceiling/Floor/Round/Truncate/Min/Max`),
+string transforms, `.Length`, negation, and coalesce — on direct, flattened,
+JSON, and composed operands (closure: helper operands go through general
+`Translate()`).
+String-concat recognition on Sqlite/Npgsql is now recursive
+(`IsStringTyped`: string columns, JSON string reads, string parameters,
+string-returning methods, nested concats, coalesces). The previous
+direct-child heuristic emitted arithmetic `+` for JSON/method/nested concat
+in SET contexts (wrong SQL on Sqlite/Npgsql); affected shapes now emit `||`
+with a `COALESCE(read, '')` wrap around direct JSON string operands on all
+three providers, matching EF's probed form. No pre-existing goldens churned
+(the mis-emitted shapes were untested). Decimal Math on Sqlite remains a
+documented divergence from EF (EF Sqlite rejects it in queries; SET already
+emitted it and Where now mirrors SET).

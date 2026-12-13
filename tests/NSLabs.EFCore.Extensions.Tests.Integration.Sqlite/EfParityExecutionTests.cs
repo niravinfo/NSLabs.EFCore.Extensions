@@ -84,4 +84,59 @@ public class EfParityExecutionTests : SqliteTestBase
         Assert.Equal("empty", (await verify.Customers.AsNoTracking().SingleAsync(x => x.Id == 8803)).Name);
         Assert.Equal("empty", (await verify.Customers.AsNoTracking().SingleAsync(x => x.Id == 8804)).Name);
     }
+
+    [Fact]
+    public async Task WhereJsonLength_updates_matched_rows()
+    {
+        await SeedAsync();
+
+        await using (var ctx = Fixture.CreateContext())
+        {
+            var result = await ctx.BulkExecuteAsync(b => b.Update<Customer>(op => op
+                .Where(x => x.Contact.City.Length > 5)
+                .Set(x => x.Name, "len")));
+            Assert.Equal(2, result.TotalRowsAffected);
+        }
+
+        await using var verify = Fixture.CreateContext();
+        Assert.Equal("len", (await verify.Customers.AsNoTracking().SingleAsync(x => x.Id == 8801)).Name);
+        Assert.Equal("len", (await verify.Customers.AsNoTracking().SingleAsync(x => x.Id == 8802)).Name);
+    }
+
+    [Fact]
+    public async Task WhereStringToUpper_updates_matched_rows()
+    {
+        await SeedAsync();
+
+        await using (var ctx = Fixture.CreateContext())
+        {
+            var result = await ctx.BulkExecuteAsync(b => b.Update<Customer>(op => op
+                .Where(x => x.Contact.City.ToUpper() == "AUSTIN")
+                .Set(x => x.Code, "upper")));
+            Assert.Equal(1, result.TotalRowsAffected);
+        }
+
+        await using var verify = Fixture.CreateContext();
+        Assert.Equal("upper", (await verify.Customers.AsNoTracking().SingleAsync(x => x.Id == 8801)).Code);
+    }
+
+    [Fact]
+    public async Task ConcatSet_over_json_and_method_values()
+    {
+        await SeedAsync();
+
+        await using (var ctx = Fixture.CreateContext())
+        {
+            var result = await ctx.BulkExecuteAsync(b => b.Update<Customer>(op => op
+                .Where(x => x.Id == 8801)
+                .Set(x => x.Name, x => x.Contact.City + "!")
+                .Set(x => x.Code, x => x.Code.Trim() + "-x")));
+            Assert.Equal(1, result.TotalRowsAffected);
+        }
+
+        await using var verify = Fixture.CreateContext();
+        var row = await verify.Customers.AsNoTracking().SingleAsync(x => x.Id == 8801);
+        Assert.Equal("Austin!", row.Name);
+        Assert.Equal("C1-x", row.Code);
+    }
 }

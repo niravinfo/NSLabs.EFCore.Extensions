@@ -20,6 +20,10 @@ internal static class LinqPredicateTranslator
             MemberExpression member => TranslateMember(member, entityType, entityParameter),
             UnaryExpression { NodeType: ExpressionType.Not } not =>
                 new SqlNotNode(AsBooleanPredicate(Translate(not.Operand, entityType, entityParameter))),
+            UnaryExpression { NodeType: ExpressionType.Negate or ExpressionType.NegateChecked } negate =>
+                new SqlUnaryNode(SqlUnaryOperator.Negate, Translate(negate.Operand, entityType, entityParameter)),
+            UnaryExpression { NodeType: ExpressionType.UnaryPlus } plus =>
+                Translate(plus.Operand, entityType, entityParameter),
             UnaryExpression
             {
                 NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked or ExpressionType.TypeAs
@@ -146,6 +150,29 @@ internal static class LinqPredicateTranslator
             case ExpressionType.OrElse:
                 return new SqlBinaryNode(SqlBinaryOperator.Or, AsBooleanPredicate(left), AsBooleanPredicate(right));
 
+            case ExpressionType.Coalesce:
+                return new SqlCoalesceNode(left, right);
+
+            case ExpressionType.Add or ExpressionType.AddChecked
+                or ExpressionType.Subtract or ExpressionType.SubtractChecked
+                or ExpressionType.Multiply or ExpressionType.MultiplyChecked
+                or ExpressionType.Divide
+                or ExpressionType.Modulo:
+                // Value-converter for arithmetic, mirroring the SET translator: a
+                // Convert-wrapped direct column carries its value in domain form.
+                if (left is SqlColumnNode leftColumnA && leftColumnA.ConvertedInTree && right is SqlParameterNode rightParamA && rightParamA.Value is not null
+                    && leftColumnA.Property.ClrType.IsInstanceOfType(rightParamA.Value))
+                {
+                    right = new SqlParameterNode(ModelBinder.ConvertToProvider(leftColumnA.Property, rightParamA.Value));
+                }
+                else if (right is SqlColumnNode rightColumnA && rightColumnA.ConvertedInTree && left is SqlParameterNode leftParamA && leftParamA.Value is not null
+                         && rightColumnA.Property.ClrType.IsInstanceOfType(leftParamA.Value))
+                {
+                    left = new SqlParameterNode(ModelBinder.ConvertToProvider(rightColumnA.Property, leftParamA.Value));
+                }
+
+                return new SqlBinaryNode(ToArithmeticOperator(node.NodeType), left, right);
+
             default:
                 if (!ReferencesEntity(node, entityParameter))
                 {
@@ -175,6 +202,16 @@ internal static class LinqPredicateTranslator
         {
             var property = ResolveProperty(member, entityType);
             return new SqlColumnNode(property);
+        }
+
+        // String Length: x.Name.Length -> LEN(x.Name); the inner operand goes
+        // through general Translate, so direct, flattened, JSON, and composed
+        // (method-call) receivers all resolve the same way comparisons do.
+        if (member.Member.Name == "Length" && member.Member.DeclaringType == typeof(string) && member.Expression is not null
+            && ReferencesEntity(member.Expression, entityParameter))
+        {
+            var inner = Translate(member.Expression, entityType, entityParameter);
+            return new SqlMethodCallNode("LEN", [inner]);
         }
 
         // Nested member chains rooted at the entity parameter (x.Details.City, x.Profile.DisplayName):
@@ -347,6 +384,76 @@ internal static class LinqPredicateTranslator
                     foreach (var v in collection) values.Add(ConvertHelperParameter(resolved.Operand, resolved.Terminal, v, resolved.ResultType));
                     return new SqlInNode(resolved.Operand, resolved.Terminal, values);
                 }
+            }
+        }
+
+        // String transforms (mirror SET translator): receivers/arguments go
+        // through general Translate, so composed operands compose.
+        if (call.Method.DeclaringType == typeof(string) && call.Object is not null)
+        {
+            switch (call.Method.Name)
+            {
+                case "ToUpper" when call.Arguments.Count == 0:
+                    return new SqlMethodCallNode("UPPER", [Translate(call.Object, entityType, entityParameter)]);
+                case "ToLower" when call.Arguments.Count == 0:
+                    return new SqlMethodCallNode("LOWER", [Translate(call.Object, entityType, entityParameter)]);
+                case "Trim" when call.Arguments.Count == 0:
+                    return new SqlMethodCallNode("TRIM", [Translate(call.Object, entityType, entityParameter)]);
+                case "TrimStart" when call.Arguments.Count == 0:
+                    return new SqlMethodCallNode("LTRIM", [Translate(call.Object, entityType, entityParameter)]);
+                case "TrimEnd" when call.Arguments.Count == 0:
+                    return new SqlMethodCallNode("RTRIM", [Translate(call.Object, entityType, entityParameter)]);
+                case "Substring" when call.Arguments.Count == 1 || call.Arguments.Count == 2:
+                {
+                    var target = Translate(call.Object, entityType, entityParameter);
+                    var start = AddOne(Translate(call.Arguments[0], entityType, entityParameter));
+                    if (call.Arguments.Count == 1)
+                    {
+                        return new SqlMethodCallNode("SUBSTRING", [target, start, new SqlMethodCallNode("LEN", [target])]);
+                    }
+
+                    return new SqlMethodCallNode("SUBSTRING", [target, start, Translate(call.Arguments[1], entityType, entityParameter)]);
+                }
+                case "Replace" when call.Arguments.Count == 2:
+                    return new SqlMethodCallNode("REPLACE", [
+                        Translate(call.Object, entityType, entityParameter),
+                        Translate(call.Arguments[0], entityType, entityParameter),
+                        Translate(call.Arguments[1], entityType, entityParameter)]);
+            }
+        }
+
+        if (call.Method.DeclaringType == typeof(string) && call.Method.IsStatic && call.Method.Name == "Concat")
+        {
+            var concatArgs = new List<SqlNode>(call.Arguments.Count);
+            for (var i = 0; i < call.Arguments.Count; i++)
+            {
+                concatArgs.Add(Translate(call.Arguments[i], entityType, entityParameter));
+            }
+
+            return new SqlMethodCallNode("CONCAT", concatArgs);
+        }
+
+        // Math methods (mirror SET translator).
+        if (call.Method.DeclaringType == typeof(Math) || call.Method.DeclaringType == typeof(MathF))
+        {
+            switch (call.Method.Name)
+            {
+                case "Abs" when call.Arguments.Count == 1:
+                    return new SqlMethodCallNode("ABS", [Translate(call.Arguments[0], entityType, entityParameter)]);
+                case "Ceiling" when call.Arguments.Count == 1:
+                    return new SqlMethodCallNode("CEILING", [Translate(call.Arguments[0], entityType, entityParameter)]);
+                case "Floor" when call.Arguments.Count == 1:
+                    return new SqlMethodCallNode("FLOOR", [Translate(call.Arguments[0], entityType, entityParameter)]);
+                case "Round" when call.Arguments.Count == 1:
+                    return new SqlMethodCallNode("ROUND", [Translate(call.Arguments[0], entityType, entityParameter), new SqlParameterNode(0)]);
+                case "Round" when call.Arguments.Count == 2:
+                    return new SqlMethodCallNode("ROUND", [Translate(call.Arguments[0], entityType, entityParameter), Translate(call.Arguments[1], entityType, entityParameter)]);
+                case "Truncate" when call.Arguments.Count == 1:
+                    return new SqlMethodCallNode("ROUND", [Translate(call.Arguments[0], entityType, entityParameter), new SqlParameterNode(0), new SqlParameterNode(1)]);
+                case "Min" when call.Arguments.Count == 2:
+                    return new SqlMethodCallNode("LEAST", [Translate(call.Arguments[0], entityType, entityParameter), Translate(call.Arguments[1], entityType, entityParameter)]);
+                case "Max" when call.Arguments.Count == 2:
+                    return new SqlMethodCallNode("GREATEST", [Translate(call.Arguments[0], entityType, entityParameter), Translate(call.Arguments[1], entityType, entityParameter)]);
             }
         }
 
@@ -589,6 +696,24 @@ internal static class LinqPredicateTranslator
 
     private static object? Evaluate(Expression expression)
         => ExpressionEvaluatorCache.Evaluate(expression);
+
+    private static SqlNode AddOne(SqlNode node)
+        => node switch
+        {
+            SqlParameterNode p when p.Value is int i => new SqlParameterNode(i + 1),
+            SqlParameterNode p when p.Value is long l => new SqlParameterNode(l + 1),
+            _ => new SqlBinaryNode(SqlBinaryOperator.Add, node, new SqlParameterNode(1))
+        };
+
+    private static SqlBinaryOperator ToArithmeticOperator(ExpressionType type) => type switch
+    {
+        ExpressionType.Add or ExpressionType.AddChecked => SqlBinaryOperator.Add,
+        ExpressionType.Subtract or ExpressionType.SubtractChecked => SqlBinaryOperator.Subtract,
+        ExpressionType.Multiply or ExpressionType.MultiplyChecked => SqlBinaryOperator.Multiply,
+        ExpressionType.Divide => SqlBinaryOperator.Divide,
+        ExpressionType.Modulo => SqlBinaryOperator.Modulo,
+        _ => throw new NotSupportedException($"Operator '{type}' is not supported.")
+    };
 
     // Shared with EntityRowMatchPlan so the expression->operator mapping has one definition.
     internal static SqlBinaryOperator ToOperator(ExpressionType type) => type switch

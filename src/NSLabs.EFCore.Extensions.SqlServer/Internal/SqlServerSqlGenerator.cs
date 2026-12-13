@@ -757,9 +757,9 @@ internal static class SqlServerSqlGenerator
 
                 case SqlBinaryNode arithmetic when IsArithmetic(arithmetic.Operator):
                     sql.Append('(');
-                    Emit(sql, arithmetic.Left, entityType, alias);
+                    EmitArithmeticOperand(sql, arithmetic.Left, entityType, alias, arithmetic.Operator == SqlBinaryOperator.Add);
                     sql.Append(' ').Append(RenderArithmetic(arithmetic.Operator)).Append(' ');
-                    Emit(sql, arithmetic.Right, entityType, alias);
+                    EmitArithmeticOperand(sql, arithmetic.Right, entityType, alias, arithmetic.Operator == SqlBinaryOperator.Add);
                     sql.Append(')');
                     break;
 
@@ -966,6 +966,25 @@ internal static class SqlServerSqlGenerator
                 default:
                     throw new NotSupportedException($"Unary operator '{unary.Operator}' is not supported.");
             }
+        }
+
+        // EF wraps a direct JSON string operand of string concat in
+        // COALESCE(read, '') on SQL Server too (probe matrix); column/method
+        // operands keep NULL propagation, matching EF.
+        private void EmitArithmeticOperand(StringBuilder sql, SqlNode operand, IEntityType entityType, string? alias, bool wrapJsonString)
+        {
+            if (wrapJsonString && operand is SqlJsonValueNode json
+                && (Nullable.GetUnderlyingType(json.ScalarProperty.ClrType) ?? json.ScalarProperty.ClrType) == typeof(string))
+            {
+                sql.Append("COALESCE(");
+                Emit(sql, operand, entityType, alias);
+                sql.Append(", ");
+                EmitValue(sql, "");
+                sql.Append(')');
+                return;
+            }
+
+            Emit(sql, operand, entityType, alias);
         }
 
         private void EmitMethod(StringBuilder sql, SqlMethodCallNode method, IEntityType entityType, string? alias)

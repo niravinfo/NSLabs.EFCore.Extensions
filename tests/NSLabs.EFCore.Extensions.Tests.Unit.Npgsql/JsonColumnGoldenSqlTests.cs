@@ -147,23 +147,18 @@ public class JsonColumnGoldenSqlTests
         Assert.Equal(1, p["@p2"]);
     }
 
-    // A JSON scalar is terminal; a member hanging off it must not silently truncate the chain.
+    // EF-parity Phase 2: Length on a JSON string scalar renders CHAR_LENGTH
+    // over the ->> read instead of silently truncating the member chain.
     [Fact]
-    public void Json_scalar_followed_by_member_throws()
+    public void Json_scalar_Length_renders_length_over_json_extract()
     {
-        var ex = Record.Exception(() => NpgsqlHarness.GenerateSingle(b => b
+        var (sql, _) = NpgsqlHarness.GenerateSingle(b => b
             .Update<Customer>(op => op
                 .Where(x => x.Contact.City.Length == 3)
-                .Set(x => x.Name, "a"))));
+                .Set(x => x.Name, "a")));
 
-        Assert.IsType<InvalidOperationException>(ex);
-        Assert.Contains("is not part of the EF model", ex.Message);
-        Assert.Contains("Length", ex.Message);
+        Assert.Contains("CHAR_LENGTH(\"Contact\"->>'City') = @p", sql);
     }
-
-    // Enum-as-string JSON scalar: EF stores "Shipped" (text) in the JSON document, so the
-    // comparison parameter must go through the property's value converter, exactly like a
-    // column comparison; a raw enum parameter can never match (or errors against) the text.
     [Fact]
     public void Json_enum_as_string_equality_in_Where_converts_parameter()
     {

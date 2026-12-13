@@ -5,18 +5,16 @@ namespace NSLabs.EFCore.Extensions.Tests.Unit.SqlServer;
 public class FlattenedNestedMidChainScalarTests
 {
     [Fact]
-    public void Where_through_member_on_scalar_column_throws_not_part_of_model()
+    public void Where_through_member_on_scalar_column_renders_length()
     {
-        // x.Name.Length: 'Length' is not a supported predicate member and 'Name' is a scalar
-        // column; the chain must fail with the unsupported-member diagnostic, not bind [Name].
-        var ex = Assert.Throws<InvalidOperationException>(() => Harness.GenerateSingle(b => b
+        // x.Key1.Length: 'Length' on a scalar string column renders LEN over
+        // the column (EF-parity Phase 2), for direct members too.
+        var (sql, _) = Harness.GenerateSingle(b => b
             .Update<Item>(op => op
                 .Where(x => x.Key1.Length > 3)
-                .Set(x => x.Key2, 1))));
+                .Set(x => x.Key2, 1)));
 
-        Assert.Equal(
-            "Property 'Item.Length' is not part of the EF model and cannot be used in bulk operations.",
-            ex.Message);
+        Assert.Contains("LEN([Key1]) > @p", sql);
     }
 
     [Fact]
