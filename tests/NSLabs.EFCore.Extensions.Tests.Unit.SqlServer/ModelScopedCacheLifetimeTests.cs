@@ -27,17 +27,23 @@ public class ModelScopedCacheLifetimeTests
         // Kept only as weak probes; nothing returned here roots a model.
         var probes = BuildAndWarmThrowawayModels();
 
-        // Poll with bounded forced collections instead of failing on the first check:
+        // Poll with forced collections until the probes are collected or a deadline
+        // passes, instead of failing on the first check or after a fixed round count:
         // under parallel CI load the last-built graphs can still be draining through
-        // the finalizer queue (or lingering in extended JIT lifetimes) at first probe.
-        // A genuine static root is never collected away, so permanent retention still
-        // fails below after every round; polling only absorbs transient lifetimes.
-        List<int>? survivors = null;
-        for (var round = 0; round < 5; round++)
+        // the finalizer queue (or lingering in extended JIT lifetimes) long after a
+        // handful of back-to-back collections - the Release net11.0 run kept the last
+        // five iterations alive past five rounds while net10.0 and the identical code
+        // in the PR/main builds passed. The delay between rounds lets that drain make
+        // progress on saturated cores. A genuine static root is never collected away,
+        // so permanent retention still fails below at the deadline; waiting only
+        // absorbs transient lifetimes.
+        var survivors = new List<int>();
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while (true)
         {
             ForceFullGc();
 
-            survivors = [];
+            survivors.Clear();
             for (var i = 0; i < probes.Count; i++)
             {
                 if (probes[i].Model.IsAlive || probes[i].EntityType.IsAlive)
@@ -46,14 +52,16 @@ public class ModelScopedCacheLifetimeTests
                 }
             }
 
-            if (survivors.Count == 0)
+            if (survivors.Count == 0 || DateTime.UtcNow >= deadline)
             {
                 break;
             }
+
+            Thread.Sleep(100);
         }
 
         Assert.True(
-            survivors!.Count == 0,
+            survivors.Count == 0,
             $"Expected all {ModelCount} model/entity-type probes to be collected, but iteration(s) " +
             $"{string.Join(", ", survivors)} survived GC. A cache keyed by EF model metadata " +
             "(IModel/IEntityType/IProperty) is retaining models beyond their lifetime.");
