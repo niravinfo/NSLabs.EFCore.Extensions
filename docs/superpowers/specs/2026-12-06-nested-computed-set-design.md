@@ -1,6 +1,6 @@
 # Nested Data in Bulk Computed SET: Design
 
-**Date:** 2026-12-06 · **Repo:** NSLabs.EFCore.Extensions · **Branch:** `feat/computed-set-navigations` · **Issue:** niravinfo/notes#32 (expanded scope)
+**Date:** 2026-12-06 · **Repo:** NSLabs.EFCore.Extensions · **Branch:** `feat/computed-set-navigations`
 
 ## Intent and why
 

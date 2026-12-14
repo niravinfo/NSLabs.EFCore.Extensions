@@ -13,8 +13,41 @@ internal static class SetExpressionTranslator
     {
         ArgumentNullException.ThrowIfNull(valueExpression);
         ArgumentNullException.ThrowIfNull(entityParameter);
+        return AsBoolValue(TranslateNode(valueExpression.Body, entityType, entityParameter));
+    }
+
+    // JSON per-path patch values bypass bool-root wrapping: the patch
+    // functions take the value expression as-is (BoolValue wrapping there
+    // would change the stored JSON representation). Column assignments use
+    // Translate above.
+    internal static SqlNode TranslatePatchValue(LambdaExpression valueExpression, IEntityType entityType, ParameterExpression entityParameter)
+    {
+        ArgumentNullException.ThrowIfNull(valueExpression);
+        ArgumentNullException.ThrowIfNull(entityParameter);
         return TranslateNode(valueExpression.Body, entityType, entityParameter);
     }
+
+    // A bool-valued SET root (LIKE predicate, comparison, AND/OR/NOT root,
+    // bare bool column/JSON/navigation read) is wrapped so SQL Server
+    // receives a value form instead of a bare predicate (SqlBoolValueNode).
+    // Nested occurrences (ternary tests, logical operands) are already
+    // predicate-shaped via AsBooleanPredicate and stay unwrapped.
+    private static SqlNode AsBoolValue(SqlNode node) => node switch
+    {
+        SqlLikeNode => new SqlBoolValueNode(AsBooleanPredicate(node)),
+        SqlBinaryNode binary when binary.Operator is SqlBinaryOperator.Equal or SqlBinaryOperator.NotEqual
+            or SqlBinaryOperator.LessThan or SqlBinaryOperator.LessThanOrEqual
+            or SqlBinaryOperator.GreaterThan or SqlBinaryOperator.GreaterThanOrEqual
+            or SqlBinaryOperator.And or SqlBinaryOperator.Or => new SqlBoolValueNode(AsBooleanPredicate(node)),
+        SqlNotNode => new SqlBoolValueNode(AsBooleanPredicate(node)),
+        SqlBooleanNode => new SqlBoolValueNode(node),
+        SqlNullCheckNode => new SqlBoolValueNode(node),
+        SqlColumnNode column when IsBoolClrType(column.Property.ClrType) => new SqlBoolValueNode(AsBooleanPredicate(node)),
+        SqlJsonValueNode json when IsBoolClrType(json.ScalarProperty.ClrType) => new SqlBoolValueNode(AsBooleanPredicate(node)),
+        SqlNavigationNode navigation when SqlOperand.TerminalProperty(navigation) is { } terminal && IsBoolClrType(terminal.ClrType)
+            => new SqlBoolValueNode(AsBooleanPredicate(node)),
+        _ => node
+    };
 
     private static SqlNode TranslateNode(Expression node, IEntityType entityType, ParameterExpression entityParameter)
         => node switch
@@ -46,6 +79,22 @@ internal static class SetExpressionTranslator
                 var inner = TranslateNode(member.Expression, entityType, entityParameter);
                 return new SqlMethodCallNode("LEN", [inner]);
             }
+        }
+
+        // Date/time parts: x.CreatedAt.Year, x.Contact.Created.Year, a part over
+        // a navigation terminal (inner recursion builds the subquery read).
+        if (member.Expression is not null && ReferencesEntity(member.Expression, entityParameter)
+            && EntityMemberResolver.TryParseDatePart(member.Member, out var datePart))
+        {
+            var dateInner = TranslateNode(member.Expression, entityType, entityParameter);
+            return new SqlDatePartNode(datePart, dateInner);
+        }
+
+        if (member.Member.DeclaringType == typeof(TimeSpan) && member.Expression is not null
+            && ReferencesEntity(member.Expression, entityParameter))
+        {
+            throw new NotSupportedException(
+                $"TimeSpan member '{member.Member.Name}' is not supported in computed SET expressions; EF Core does not translate it for this operation.");
         }
 
         // Nested member chains rooted at the entity parameter (x.Details.Zone, x.Profile.DisplayName).
@@ -245,9 +294,9 @@ internal static class SetExpressionTranslator
     /// </summary>
     private static SqlNode UnwrapNavigation(SqlNode node)
     {
-        while (node is SqlNavigationNode navigation)
+        while (node is SqlNavigationNode or SqlCastNode)
         {
-            node = navigation.Inner;
+            node = node is SqlNavigationNode nav ? nav.Inner : ((SqlCastNode)node).Inner;
         }
 
         return node;
@@ -271,6 +320,37 @@ internal static class SetExpressionTranslator
         {
             switch (call.Method.Name)
             {
+                case "Contains" when call.Object is not null && call.Arguments.Count == 1:
+                {
+                    var pattern = Evaluate(call.Arguments[0]) as string;
+                    if (pattern is null) throw new NotSupportedException("string.Contains with null pattern is not supported in computed SET expressions.");
+                    var target = TranslateNode(call.Object, entityType, entityParameter);
+                    return new SqlLikeNode(target, SqlOperand.TerminalProperty(target), pattern, SqlLikeKind.Contains);
+                }
+                case "StartsWith" when call.Object is not null && call.Arguments.Count == 1:
+                {
+                    var pattern = Evaluate(call.Arguments[0]) as string;
+                    if (pattern is null) throw new NotSupportedException("string.StartsWith with null pattern is not supported in computed SET expressions.");
+                    var target = TranslateNode(call.Object, entityType, entityParameter);
+                    return new SqlLikeNode(target, SqlOperand.TerminalProperty(target), pattern, SqlLikeKind.StartsWith);
+                }
+                case "EndsWith" when call.Object is not null && call.Arguments.Count == 1:
+                {
+                    var pattern = Evaluate(call.Arguments[0]) as string;
+                    if (pattern is null) throw new NotSupportedException("string.EndsWith with null pattern is not supported in computed SET expressions.");
+                    var target = TranslateNode(call.Object, entityType, entityParameter);
+                    return new SqlLikeNode(target, SqlOperand.TerminalProperty(target), pattern, SqlLikeKind.EndsWith);
+                }
+                case "Equals" when call.Object is not null && call.Arguments.Count == 1:
+                {
+                    var target = TranslateNode(call.Object, entityType, entityParameter);
+                    var value = NormalizeParamValue(Evaluate(call.Arguments[0]));
+                    if (value is null)
+                    {
+                        return SqlNullCheckNode.ForOperand(target, isNotNull: false);
+                    }
+                    return new SqlBinaryNode(SqlBinaryOperator.Equal, target, new SqlParameterNode(ConvertBoolEqualsParameter(target, value)));
+                }
                 case "ToUpper" when call.Object is not null && call.Arguments.Count == 0:
                     return new SqlMethodCallNode("UPPER", [TranslateNode(call.Object, entityType, entityParameter)]);
                 case "ToLower" when call.Object is not null && call.Arguments.Count == 0:
@@ -286,7 +366,7 @@ internal static class SetExpressionTranslator
                     var target = TranslateNode(call.Object, entityType, entityParameter);
                     var start = TranslateNode(call.Arguments[0], entityType, entityParameter);
                     // C# 0-based -> SQL 1-based: start+1
-                    start = AddOne(start);
+                    start = SqlOperand.AddOne(start);
                     if (call.Arguments.Count == 1)
                     {
                         // SUBSTRING(col, start+1, LEN(col))
@@ -348,13 +428,23 @@ internal static class SetExpressionTranslator
             $"Method '{call.Method.DeclaringType?.Name}.{call.Method.Name}' is not supported in computed SET expressions. Supported: string.ToUpper, ToLower, Trim, TrimStart, TrimEnd, Substring, Replace, Concat, Math.Abs, Ceiling, Floor, Round, Truncate, Min, Max, and x.Prop.Length.");
     }
 
-    private static SqlNode AddOne(SqlNode node)
-        => node switch
+    private static object? ConvertBoolEqualsParameter(SqlNode operand, object? value)
+    {
+        if (value is null)
         {
-            SqlParameterNode p when p.Value is int i => new SqlParameterNode(i + 1),
-            SqlParameterNode p when p.Value is long l => new SqlParameterNode(l + 1),
-            _ => new SqlBinaryNode(SqlBinaryOperator.Add, node, new SqlParameterNode(1))
-        };
+            return value;
+        }
+
+        var terminal = SqlOperand.TerminalProperty(operand);
+        if (terminal is null || (Nullable.GetUnderlyingType(terminal.ClrType) ?? terminal.ClrType) != typeof(string))
+        {
+            return value;
+        }
+
+        return terminal.DeclaringType.GetContainerColumnName() is not null
+            ? ModelBinder.ConvertJsonComparisonParameter(terminal, value)
+            : ModelBinder.ConvertToProvider(terminal, value);
+    }
 
     private static SqlNode TranslateUnary(UnaryExpression unary, IEntityType entityType, ParameterExpression entityParameter)
     {
@@ -363,12 +453,7 @@ internal static class SetExpressionTranslator
             case ExpressionType.Convert:
             case ExpressionType.ConvertChecked:
             case ExpressionType.TypeAs:
-                if (unary.Operand is MemberExpression { Expression: ParameterExpression } member
-                    && member.Expression == entityParameter)
-                {
-                    return new SqlColumnNode(ResolveProperty(member, entityType)) { ConvertedInTree = true };
-                }
-                return TranslateNode(unary.Operand, entityType, entityParameter);
+                return SqlOperand.AsCast(TranslateNode(unary.Operand, entityType, entityParameter), unary, normalizeEnumParameter: true);
 
             case ExpressionType.Negate:
             case ExpressionType.NegateChecked:
@@ -438,6 +523,12 @@ internal static class SetExpressionTranslator
                 return SqlNullCheckNode.ForNavigation(navL, isNotNull: isNotEqual);
             if (rightNode is SqlNavigationNode navR && leftNode is SqlParameterNode ln && ln.Value is null)
                 return SqlNullCheckNode.ForNavigation(navR, isNotNull: isNotEqual);
+            // Cast operands: == null over CAST(...) is IS NULL over the cast
+            // expression (a bare = @null would be UNKNOWN for every row).
+            if (leftNode is SqlCastNode && rightNode is SqlParameterNode rpCastNull && rpCastNull.Value is null)
+                return SqlNullCheckNode.ForOperand(leftNode, isNotNull: isNotEqual);
+            if (rightNode is SqlCastNode && leftNode is SqlParameterNode lpCastNull && lpCastNull.Value is null)
+                return SqlNullCheckNode.ForOperand(rightNode, isNotNull: isNotEqual);
 
             // Non-null comparisons convert the parameter through the terminal
             // scalar's converter, exactly like a direct read: a navigation read's
@@ -446,13 +537,19 @@ internal static class SetExpressionTranslator
             // (Parameters reach here enum-normalized to ints; the helper reconstructs.)
             var leftTerminal = UnwrapNavigation(leftNode);
             var rightTerminal = UnwrapNavigation(rightNode);
-            if (leftTerminal is SqlJsonValueNode jsonLCmp && rightNode is SqlParameterNode rightJsonParam && rightJsonParam.Value is not null)
+            if (leftNode is SqlCastNode leftCastEq && rightNode is SqlParameterNode rpCastEq && rpCastEq.Value is not null
+                && SqlOperand.TerminalProperty(leftCastEq) is { } leftCastTerminal)
+                rightNode = new SqlParameterNode(SqlOperand.ConvertCastParameter(leftCastEq, leftCastTerminal, rpCastEq.Value));
+            else if (rightNode is SqlCastNode rightCastEq && leftNode is SqlParameterNode lpCastEq && lpCastEq.Value is not null
+                && SqlOperand.TerminalProperty(rightCastEq) is { } rightCastTerminal)
+                leftNode = new SqlParameterNode(SqlOperand.ConvertCastParameter(rightCastEq, rightCastTerminal, lpCastEq.Value));
+            else if (leftTerminal is SqlJsonValueNode jsonLCmp && rightNode is SqlParameterNode rightJsonParam && rightJsonParam.Value is not null)
                 rightNode = new SqlParameterNode(ModelBinder.ConvertJsonComparisonParameter(jsonLCmp.ScalarProperty, rightJsonParam.Value));
             else if (rightTerminal is SqlJsonValueNode jsonRCmp && leftNode is SqlParameterNode leftJsonParam && leftJsonParam.Value is not null)
                 leftNode = new SqlParameterNode(ModelBinder.ConvertJsonComparisonParameter(jsonRCmp.ScalarProperty, leftJsonParam.Value));
             
             // Value converter handling for Equal/NotEqual
-            if (leftTerminal is SqlColumnNode leftCol && leftCol.ConvertedInTree && rightNode is SqlParameterNode rightParam && rightParam.Value is not null
+            else if (leftTerminal is SqlColumnNode leftCol && leftCol.ConvertedInTree && rightNode is SqlParameterNode rightParam && rightParam.Value is not null
                 && leftCol.Property.ClrType.IsInstanceOfType(rightParam.Value))
             {
                 rightNode = new SqlParameterNode(ModelBinder.ConvertToProvider(leftCol.Property, rightParam.Value));
@@ -508,7 +605,13 @@ internal static class SetExpressionTranslator
             {
                 var leftTerminal = UnwrapNavigation(leftNode);
                 var rightTerminal = UnwrapNavigation(rightNode);
-                if (leftTerminal is SqlColumnNode lcc && !lcc.ConvertedInTree && rightNode is SqlParameterNode rpm && rpm.Value is not null)
+                if (leftNode is SqlCastNode leftCastRel && rightNode is SqlParameterNode rpmCast && rpmCast.Value is not null
+                    && SqlOperand.TerminalProperty(leftCastRel) is { } leftCastRelTerminal)
+                    rightNode = new SqlParameterNode(SqlOperand.ConvertCastParameter(leftCastRel, leftCastRelTerminal, rpmCast.Value));
+                else if (rightNode is SqlCastNode rightCastRel && leftNode is SqlParameterNode lpmCast && lpmCast.Value is not null
+                    && SqlOperand.TerminalProperty(rightCastRel) is { } rightCastRelTerminal)
+                    leftNode = new SqlParameterNode(SqlOperand.ConvertCastParameter(rightCastRel, rightCastRelTerminal, lpmCast.Value));
+                else if (leftTerminal is SqlColumnNode lcc && !lcc.ConvertedInTree && rightNode is SqlParameterNode rpm && rpm.Value is not null)
                     rightNode = new SqlParameterNode(ModelBinder.ConvertToProvider(lcc.Property, rpm.Value));
                 else if (rightTerminal is SqlColumnNode rcc && !rcc.ConvertedInTree && leftNode is SqlParameterNode lpm && lpm.Value is not null)
                     leftNode = new SqlParameterNode(ModelBinder.ConvertToProvider(rcc.Property, lpm.Value));

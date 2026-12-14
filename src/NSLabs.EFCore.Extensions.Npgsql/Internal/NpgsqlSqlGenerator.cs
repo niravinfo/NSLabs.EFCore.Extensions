@@ -424,44 +424,11 @@ internal static class NpgsqlSqlGenerator
         return count;
     }
 
-    private static int CountParameterNodes(SqlNode? node) => node switch
-    {
-        null => 0,
-        SqlParameterNode => 1,
-        SqlBinaryNode binary => CountParameterNodes(binary.Left) + CountParameterNodes(binary.Right),
-        SqlNotNode not => CountParameterNodes(not.Inner),
-        SqlUnaryNode unary => CountParameterNodes(unary.Inner),
-        SqlConditionalNode cond => CountParameterNodes(cond.Test) + CountParameterNodes(cond.IfTrue) + CountParameterNodes(cond.IfFalse),
-        SqlCoalesceNode co => CountParameterNodes(co.Left) + CountParameterNodes(co.Right),
-        SqlMethodCallNode method => CountMethodArgs(method),
-        SqlColumnNode => 0,
-        SqlBooleanNode => 0,
-        SqlNullCheckNode => 0,
-        SqlLikeNode => 1,
-        // Always-ANY: one array param per IN (0 for empty/all-null shapes).
-        // byte[]-element lists stay multi-param (v1) and cost per non-null value.
-        SqlInNode inNode => LargeListHelper.NonNullCount(inNode.Values) == 0
-            ? 0
-            : LargeListHelper.IsByteArrayElementList(inNode.Values)
-                ? LargeListHelper.NonNullCount(inNode.Values)
-                : 1,
-        SqlIsEmptyNode => 0,
-        // Same recursion semantics as the other providers' counting walks: navigation
-        // subqueries contribute whatever their inner expression costs (0 today).
-        SqlNavigationNode navigation => CountParameterNodes(navigation.Inner),
-        SqlJsonValueNode => 0,
-        // Contract (fix round 1): every node type reachable from SET-RHS translation must
-        // be enumerated above with the same recursion semantics as LargeListHelper.SlowCountNode,
-        // so planning and emission can never silently agree to disagree.
-        _ => throw new NotSupportedException($"Node '{node.GetType().Name}' is not handled by CountParameterNodes.")
-    };
-
-    private static int CountMethodArgs(SqlMethodCallNode method)
-    {
-        var sum = 0;
-        for (var i = 0; i < method.Args.Count; i++) sum += CountParameterNodes(method.Args[i]);
-        return sum;
-    }
+    // Counting traversal is shared (LargeListHelper.CountNode); this
+    // provider's INs always cost one array parameter (SingleParamArray
+    // mode, which ignores threshold/opOverBudget).
+    private static int CountParameterNodes(SqlNode? node)
+        => LargeListHelper.CountNode(node, LargeListHelper.CountInMode.SingleParamArray, threshold: 0, opOverBudget: false);
 
     internal static string Quote(string identifier)
     {
@@ -597,6 +564,11 @@ internal static class NpgsqlSqlGenerator
                     sql.Append(nullCheck.IsNotNull ? " IS NOT NULL" : " IS NULL");
                     break;
 
+                case SqlNullCheckNode { Operand: { } operandNull } operandNullCheck:
+                    Emit(sql, operandNull, entityType, alias);
+                    sql.Append(operandNullCheck.IsNotNull ? " IS NOT NULL" : " IS NULL");
+                    break;
+
                 case SqlNullCheckNode nullCheck:
                     AppendAlias(sql, alias);
                     sql.Append(Quote(ModelBinder.GetColumnName(nullCheck.Property, entityType)));
@@ -627,6 +599,18 @@ internal static class NpgsqlSqlGenerator
                     sql.Append(", ");
                     Emit(sql, co.Right, entityType, alias);
                     sql.Append(')');
+                    break;
+
+                case SqlBoolValueNode boolValue:
+                    Emit(sql, boolValue.Inner, entityType, alias);
+                    break;
+
+                case SqlDatePartNode datePart:
+                    EmitDatePart(sql, datePart, entityType, alias);
+                    break;
+
+                case SqlCastNode cast:
+                    EmitCast(sql, cast, entityType, alias);
                     break;
 
                 case SqlMethodCallNode method:
@@ -859,13 +843,113 @@ internal static class NpgsqlSqlGenerator
             _ => throw new NotSupportedException($"Operator '{op}' is not an arithmetic operator.")
         };
 
+        private void EmitCast(StringBuilder sql, SqlCastNode node, IEntityType entityType, string? alias)
+        {
+            Emit(sql, node.Inner, entityType, alias);
+            sql.Append("::").Append(CastStoreType(node.TargetType));
+        }
+
+        private static string CastStoreType(Type targetType)
+        {
+            var t = targetType.IsEnum ? Enum.GetUnderlyingType(targetType) : targetType;
+            return t switch
+            {
+                var x when x == typeof(byte) || x == typeof(sbyte) || x == typeof(short) => "smallint",
+                var x when x == typeof(ushort) || x == typeof(int) => "int",
+                var x when x == typeof(uint) || x == typeof(long) => "bigint",
+                var x when x == typeof(ulong) => "numeric",
+                var x when x == typeof(float) => "real",
+                var x when x == typeof(double) => "double precision",
+                var x when x == typeof(decimal) => "numeric",
+                var x when x == typeof(bool) => "boolean",
+                var x when x == typeof(string) => "text",
+                var x when x == typeof(DateTime) || x == typeof(DateTimeOffset) => "timestamp with time zone",
+                var x when x == typeof(DateOnly) => "date",
+                var x when x == typeof(TimeOnly) => "time",
+                var x when x == typeof(Guid) => "uuid",
+                _ => throw new NotSupportedException($"Cast target type '{targetType.Name}' is not supported for PostgreSQL generation.")
+            };
+        }
+
+        private void EmitDatePart(StringBuilder sql, SqlDatePartNode node, IEntityType entityType, string? alias)
+        {
+            var terminalType = SqlOperand.TerminalProperty(node.Inner)?.ClrType;
+            var clr = terminalType is null ? null : (Nullable.GetUnderlyingType(terminalType) ?? terminalType);
+
+            switch (node.Part)
+            {
+                case SqlDatePart.Date:
+                    if (clr == typeof(DateTimeOffset))
+                    {
+                        sql.Append("date_trunc('day', ");
+                        Emit(sql, node.Inner, entityType, alias);
+                        sql.Append(" AT TIME ZONE 'UTC')");
+                    }
+                    else
+                    {
+                        sql.Append("date_trunc('day', ");
+                        Emit(sql, node.Inner, entityType, alias);
+                        sql.Append(", 'UTC')");
+                    }
+
+                    break;
+                case SqlDatePart.TimeOfDay:
+                    sql.Append("CAST(");
+                    Emit(sql, node.Inner, entityType, alias);
+                    sql.Append(" AT TIME ZONE 'UTC' AS time)");
+                    break;
+                case SqlDatePart.TotalSeconds:
+                    sql.Append("date_part('epoch', ");
+                    Emit(sql, node.Inner, entityType, alias);
+                    sql.Append(')');
+                    break;
+                case SqlDatePart.TotalMinutes:
+                case SqlDatePart.TotalHours:
+                case SqlDatePart.TotalDays:
+                    sql.Append("date_part('epoch', ");
+                    Emit(sql, node.Inner, entityType, alias);
+                    sql.Append(") / ").Append(node.Part is SqlDatePart.TotalMinutes ? "60.0" : node.Part is SqlDatePart.TotalHours ? "3600.0" : "86400.0");
+                    break;
+                case SqlDatePart.Days:
+                    sql.Append("floor(date_part('day', ");
+                    Emit(sql, node.Inner, entityType, alias);
+                    sql.Append("))::int");
+                    break;
+                case SqlDatePart.Hours:
+                    sql.Append("floor(date_part('hour', ");
+                    Emit(sql, node.Inner, entityType, alias);
+                    sql.Append("))::int");
+                    break;
+                default:
+                    sql.Append("date_part('").Append(DatePartName(node.Part)).Append("', ");
+                    Emit(sql, node.Inner, entityType, alias);
+                    if (clr is System.Type t && (t == typeof(DateTime) || t == typeof(DateTimeOffset)))
+                    {
+                        sql.Append(" AT TIME ZONE 'UTC'");
+                    }
+
+                    sql.Append(")::int");
+                    break;
+            }
+        }
+
+        private static string DatePartName(SqlDatePart part) => part switch
+        {
+            SqlDatePart.Year => "year",
+            SqlDatePart.Month => "month",
+            SqlDatePart.Day => "day",
+            SqlDatePart.Hour => "hour",
+            SqlDatePart.Minute => "minute",
+            SqlDatePart.Second => "second",
+            _ => throw new NotSupportedException($"Date part '{part}' has no date_part name.")
+        };
+
         private void EmitArithmetic(StringBuilder sql, SqlBinaryNode node, IEntityType entityType, string? alias)
         {
-            // String concat uses || in PostgreSQL
             var stringConcat = node.Operator == SqlBinaryOperator.Add && IsStringConcat(node);
 
             sql.Append('(');
-            Emit(sql, node.Left, entityType, alias);
+            EmitConcatOperand(sql, node.Left, entityType, alias, stringConcat);
             if (stringConcat)
             {
                 sql.Append(" || ");
@@ -875,20 +959,44 @@ internal static class NpgsqlSqlGenerator
                 sql.Append(' ').Append(RenderArithmetic(node.Operator)).Append(' ');
             }
 
-            Emit(sql, node.Right, entityType, alias);
+            EmitConcatOperand(sql, node.Right, entityType, alias, stringConcat);
             sql.Append(')');
         }
 
-        private static bool IsStringConcat(SqlBinaryNode node)
+        // EF wraps a direct JSON string operand of string concat in
+        // COALESCE(read, '') (probe matrix); other operands keep NULL
+        // propagation through ||, matching EF.
+        private void EmitConcatOperand(StringBuilder sql, SqlNode operand, IEntityType entityType, string? alias, bool stringConcat)
         {
-            // Heuristic: if either side is string-typed column or string parameter
-            if (node.Left is SqlColumnNode lc && lc.Property.ClrType == typeof(string)) return true;
-            if (node.Right is SqlColumnNode rc && rc.Property.ClrType == typeof(string)) return true;
-            if (node.Left is SqlParameterNode lp && lp.Value is string) return true;
-            if (node.Right is SqlParameterNode rp && rp.Value is string) return true;
-            // Also check method call that returns string? simplified
-            return false;
+            if (stringConcat && operand is SqlJsonValueNode)
+            {
+                sql.Append("COALESCE(");
+                Emit(sql, operand, entityType, alias);
+                sql.Append(", '')");
+                return;
+            }
+
+            Emit(sql, operand, entityType, alias);
         }
+
+        private static bool IsStringConcat(SqlBinaryNode node)
+            => node.Operator == SqlBinaryOperator.Add && (IsStringTyped(node.Left) || IsStringTyped(node.Right));
+
+        // Recursive string-typed recognition: columns, JSON string reads,
+        // string parameters, string-returning methods, nested concats, and
+        // coalesces over string left operands. (The previous direct-child
+        // heuristic mis-emitted arithmetic '+' for JSON/method/nested concat.)
+        private static bool IsStringTyped(SqlNode node) => node switch
+        {
+            SqlColumnNode column => (Nullable.GetUnderlyingType(column.Property.ClrType) ?? column.Property.ClrType) == typeof(string),
+            SqlJsonValueNode json => (Nullable.GetUnderlyingType(json.ScalarProperty.ClrType) ?? json.ScalarProperty.ClrType) == typeof(string),
+            SqlParameterNode parameter => parameter.Value is string,
+            SqlMethodCallNode method => method.Method is "UPPER" or "LOWER" or "TRIM" or "LTRIM" or "RTRIM" or "SUBSTRING" or "REPLACE" or "CONCAT",
+            SqlBinaryNode binary when binary.Operator == SqlBinaryOperator.Add => IsStringTyped(binary.Left) || IsStringTyped(binary.Right),
+            SqlCoalesceNode coalesce => IsStringTyped(coalesce.Left),
+            SqlNavigationNode navigation => IsStringTyped(navigation.Inner),
+            _ => false
+        };
 
         private void EmitUnary(StringBuilder sql, SqlUnaryNode unary, IEntityType entityType, string? alias)
         {
@@ -1074,8 +1182,7 @@ internal static class NpgsqlSqlGenerator
 
         private void EmitLike(StringBuilder sql, SqlLikeNode like, IEntityType entityType, string? alias)
         {
-            AppendAlias(sql, alias);
-            sql.Append(Quote(ModelBinder.GetColumnName(like.Property, entityType)));
+            Emit(sql, like.Operand, entityType, alias);
 
             var raw = like.PatternValue as string ?? throw new NotSupportedException("LIKE pattern must be a string.");
             var finalPattern = BuildLikePattern(raw, like.Kind);
@@ -1126,10 +1233,6 @@ internal static class NpgsqlSqlGenerator
             sql.Append(')');
         }
 
-        private string Column(SqlInNode inNode, IEntityType entityType, string? alias)
-            => alias is not null
-                ? Quote(alias) + "." + Quote(ModelBinder.GetColumnName(inNode.Property, entityType))
-                : Quote(ModelBinder.GetColumnName(inNode.Property, entityType));
 
         private void EmitIn(StringBuilder sql, SqlInNode inNode, IEntityType entityType, string? alias)
         {
@@ -1142,13 +1245,14 @@ internal static class NpgsqlSqlGenerator
             }
 
             var (nonNulls, hasNull) = LargeListHelper.PartitionNulls(inNode.Values);
-            var col = Column(inNode, entityType, alias);
+            var scalarProperty = inNode.ScalarProperty;
+            void EmitOperand() => Emit(sql, inNode.Operand, entityType, alias);
 
             if (nonNulls.Count == 0)
             {
                 if (hasNull)
                 {
-                    sql.Append(col).Append(" IS NULL");
+                    EmitOperand(); sql.Append(" IS NULL");
                 }
                 else
                 {
@@ -1161,7 +1265,7 @@ internal static class NpgsqlSqlGenerator
             // OR-expansions are parenthesized: predicate parts are AND-joined bare,
             // so a bare "... OR ... IS NULL" would misbind to its neighbors. The opening
             // paren is written before the core because the destination is the final buffer.
-            var parenthesize = hasNull && inNode.Property.IsNullable;
+            var parenthesize = hasNull && (scalarProperty?.IsNullable ?? true);
             if (parenthesize)
             {
                 sql.Append('(');
@@ -1171,7 +1275,7 @@ internal static class NpgsqlSqlGenerator
             // everything else is one typed array param (always-ANY, §4.3).
             if (LargeListHelper.IsByteArrayElementList(inNode.Values))
             {
-                sql.Append(col).Append(" IN (");
+                EmitOperand(); sql.Append(" IN (");
                 for (var i = 0; i < nonNulls.Count; i++)
                 {
                     if (i > 0) sql.Append(", ");
@@ -1182,27 +1286,28 @@ internal static class NpgsqlSqlGenerator
             }
             else
             {
-                sql.Append(col).Append(" = ANY (");
-                EmitValue(sql, NpgsqlLargeList.BuildTypedArray(inNode.Property, nonNulls));
+                EmitOperand(); sql.Append(" = ANY (");
+                EmitValue(sql, NpgsqlLargeList.BuildTypedArray(inNode.ScalarProperty!, nonNulls));
                 sql.Append(')');
             }
 
             if (parenthesize)
             {
-                sql.Append(" OR ").Append(col).Append(" IS NULL)");
+                sql.Append(" OR "); EmitOperand(); sql.Append(" IS NULL)");
             }
         }
 
         private void EmitInNegated(StringBuilder sql, SqlInNode inNode, IEntityType entityType, string? alias)
         {
             var (nonNulls, hasNull) = LargeListHelper.PartitionNulls(inNode.Values);
-            var col = Column(inNode, entityType, alias);
+            var scalarProperty = inNode.ScalarProperty;
+            void EmitOperand() => Emit(sql, inNode.Operand, entityType, alias);
 
             if (nonNulls.Count == 0)
             {
                 if (hasNull)
                 {
-                    sql.Append(col).Append(" IS NOT NULL");
+                    EmitOperand(); sql.Append(" IS NOT NULL");
                 }
                 else
                 {
@@ -1214,8 +1319,8 @@ internal static class NpgsqlSqlGenerator
 
             // Same leading-paren trick as EmitIn: the OR-expansion wraps the core,
             // so its '(' has to land in the buffer before the core is emitted.
-            var andNullExpansion = hasNull && inNode.Property.IsNullable;
-            var orExpansion = !hasNull && inNode.Property.IsNullable;
+            var andNullExpansion = hasNull && (scalarProperty?.IsNullable ?? true);
+            var orExpansion = !hasNull && (scalarProperty?.IsNullable ?? true);
             if (orExpansion)
             {
                 sql.Append('(');
@@ -1223,7 +1328,7 @@ internal static class NpgsqlSqlGenerator
 
             if (LargeListHelper.IsByteArrayElementList(inNode.Values))
             {
-                sql.Append(col).Append(" NOT IN (");
+                EmitOperand(); sql.Append(" NOT IN (");
                 for (var i = 0; i < nonNulls.Count; i++)
                 {
                     if (i > 0) sql.Append(", ");
@@ -1234,18 +1339,18 @@ internal static class NpgsqlSqlGenerator
             }
             else
             {
-                sql.Append("NOT (").Append(col).Append(" = ANY (");
-                EmitValue(sql, NpgsqlLargeList.BuildTypedArray(inNode.Property, nonNulls));
+                sql.Append("NOT ("); EmitOperand(); sql.Append(" = ANY (");
+                EmitValue(sql, NpgsqlLargeList.BuildTypedArray(inNode.ScalarProperty!, nonNulls));
                 sql.Append("))");
             }
 
             if (andNullExpansion)
             {
-                sql.Append(" AND ").Append(col).Append(" IS NOT NULL");
+                sql.Append(" AND "); EmitOperand(); sql.Append(" IS NOT NULL");
             }
             else if (orExpansion)
             {
-                sql.Append(" OR ").Append(col).Append(" IS NULL)");
+                sql.Append(" OR "); EmitOperand(); sql.Append(" IS NULL)");
             }
         }
 

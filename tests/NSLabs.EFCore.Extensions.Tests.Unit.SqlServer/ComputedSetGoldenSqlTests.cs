@@ -447,11 +447,11 @@ public class ComputedSetGoldenSqlTests
         var (sqlAbs, _) = Harness.GenerateSingle(b => b.Update<Item>(op => op.Where(x => x.Id == 1).Set(x => x.Key2, x => Math.Abs(x.Key2))));
         Assert.Contains("ABS([Key2])", sqlAbs);
         var (sqlCeil, _) = Harness.GenerateSingle(b => b.Update<Item>(op => op.Where(x => x.Id == 1).Set(x => x.Key2, x => (int)Math.Ceiling((double)x.Key2))));
-        Assert.Contains("CEILING([Key2])", sqlCeil);
+        Assert.Contains("CEILING(CAST([Key2] AS float))", sqlCeil);
         var (sqlFloor, _) = Harness.GenerateSingle(b => b.Update<Item>(op => op.Where(x => x.Id == 1).Set(x => x.Key2, x => (int)Math.Floor((double)x.Key2))));
-        Assert.Contains("FLOOR([Key2])", sqlFloor);
+        Assert.Contains("FLOOR(CAST([Key2] AS float))", sqlFloor);
         var (sqlRound, _) = Harness.GenerateSingle(b => b.Update<Item>(op => op.Where(x => x.Id == 1).Set(x => x.Key2, x => (int)Math.Round((double)x.Key2))));
-        Assert.Contains("ROUND([Key2]", sqlRound);
+        Assert.Contains("ROUND(CAST([Key2] AS float)", sqlRound);
     }
 
     [Fact]
@@ -480,7 +480,7 @@ public class ComputedSetGoldenSqlTests
     }
 
     [Fact]
-    public void Captured_conversion_in_set_expression_keeps_original_parameter_type()
+    public void Captured_conversion_in_set_expression_applies_cast_to_parameter_type()
     {
         double capturedDouble = 2.9;
 
@@ -489,9 +489,24 @@ public class ComputedSetGoldenSqlTests
                 .Where(x => x.OrderNo == "O-1")
                 .Set(x => x.Amount, x => x.Amount + (decimal)(int)capturedDouble)));
 
-        // Translators strip captured Convert nodes before Evaluate; this is pre-P2 behavior.
+        // EF-parity Phase 5: captured Converts fold to cast-typed parameters
+        // ((decimal)(int)2.9 -> 2m).
         var p = Harness.Params(parameters);
-        Assert.IsType<double>(p["@p0"]);
-        Assert.Equal(2.9, p["@p0"]);
+        Assert.IsType<decimal>(p["@p0"]);
+        Assert.Equal(2m, p["@p0"]);
+    }
+
+    [Fact]
+    public void Captured_conversion_evaluation_failure_propagates_in_set()
+    {
+        var accesses = 0;
+        Func<int> next = () => ++accesses == 1 ? 3 : throw new InvalidOperationException("second access");
+
+        var ex = Assert.ThrowsAny<InvalidOperationException>(() => Harness.GenerateSingle(b => b
+            .Update<Order>(op => op
+                .Where(x => x.OrderNo == "O-1")
+                .Set(x => x.Amount, x => x.Amount + (decimal)(int)next()))));
+
+        Assert.Contains("second access", ex.Message);
     }
 }

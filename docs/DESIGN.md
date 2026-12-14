@@ -379,7 +379,7 @@ samples/
 
 ## 9. Appendix: nested computed SET (navigations, flattened, JSON) - implemented
 
-Branch `feat/computed-set-navigations` (2026-12-06, issue niravinfo/notes#32). User-facing
+Branch `feat/computed-set-navigations` (2026-12-06). User-facing
 behavior and limitations are documented in `README.md` ("Nested computed SET"); this
 appendix records the verified internals: EF metadata accessors, the cache-lifetime
 policy, per-provider JSON patch shapes, and the upsert flattened-columns fix.
@@ -592,3 +592,98 @@ Guards (deliberate limitations, each with its reason):
 
 Unchanged by this work: per-path writes, scalar columns, predicates, computed SET, upsert
 INSERT payloads (JSON containers still excluded there), chunking and telemetry.
+
+### 9.3 EF-parity gaps — Phase 1: JSON/closure predicate helpers (2026-12-13)
+
+Probe matrix: `docs/superpowers/probes/2026-12-13-ef-parity-matrix.md` (EF 10.0.15 + 11.0.0,
+all providers, offline query + ExecuteUpdate captures).
+`SqlLikeNode`/`SqlInNode` now host an arbitrary operand node (generalized
+`Translate()` result) plus the terminal scalar property; `SqlNullCheckNode`
+gained an operand form for `IsNullOrEmpty`-style helpers over computed/JSON
+operands. Parameter counting is recursive (`operand cost + pattern/IN cost`
+in `LargeListHelper.SlowCountNode` and every generator walk) — the previous
+flat `SqlLikeNode => 1` assumed param-free member operands. IN parameter
+conversion keys on result-vs-terminal type match (`ConvertHelperParameter`):
+computed operands carry result-domain values, JSON terminals convert through
+`ConvertJsonComparisonParameter`. SQLite formats JSON TimeOnly/TimeSpan IN
+values through EF's JSON writer (`FormatJsonInValues`), mirroring binary
+comparisons. Composition closure (computed operands such as `ToUpper()`
+receivers) lands with Phase 2, when the predicate translator gains those
+value shapes.
+
+
+### 9.4 EF-parity gaps — Phase 2: Where value expressions + concat fix (2026-12-13)
+
+Probe matrix: `docs/superpowers/probes/2026-12-13-ef-parity-matrix.md`.
+The predicate translator mirrors the SET translator's value shapes: arithmetic
+(`+`, `-`, `*`, `/`, `%`), Math (`Abs/Ceiling/Floor/Round/Truncate/Min/Max`),
+string transforms, `.Length`, negation, and coalesce — on direct, flattened,
+JSON, and composed operands (closure: helper operands go through general
+`Translate()`).
+String-concat recognition on Sqlite/Npgsql is now recursive
+(`IsStringTyped`: string columns, JSON string reads, string parameters,
+string-returning methods, nested concats, coalesces). The previous
+direct-child heuristic emitted arithmetic `+` for JSON/method/nested concat
+in SET contexts (wrong SQL on Sqlite/Npgsql); affected shapes now emit `||`
+with a `COALESCE(read, '')` wrap around direct JSON string operands on all
+three providers, matching EF's probed form. No pre-existing goldens churned
+(the mis-emitted shapes were untested). Decimal Math on Sqlite remains a
+documented divergence from EF (EF Sqlite rejects it in queries; SET already
+emitted it and Where now mirrors SET).
+
+
+### 9.5 EF-parity gaps — Phase 3: SET boolean predicates + bool roots (2026-12-13)
+
+Probe: EF `ExecuteUpdate` captures (wrapper-connection capture, matrix doc).
+`SqlBoolValueNode` wraps bool-valued SET roots (LIKE predicates, comparisons,
+AND/OR/NOT roots, bare bool column/JSON/navigation reads) at the SET entry
+point only; ternary tests and logical operands stay predicate-shaped via the
+existing `AsBooleanPredicate`. SqlServer renders `CASE WHEN ... THEN CAST(1 AS bit)
+ELSE CAST(0 AS bit) END` (EF form; EF's `~col` NOT form is deliberately not
+mirrored — the CASE form is bool-correct on bit columns); Sqlite/Npgsql render
+the bare predicate (EF Sqlite `instr(...) > 0` Contains form vs library LIKE is a
+pre-existing retained divergence). JSON per-path patch values bypass wrapping
+(`TranslatePatchValue`); Sqlite's pre-existing SQL-sourced-bool patch guard is
+unchanged. String `Equals` as a SET value converts its parameter through the
+operand terminal (JSON comparison conversion for JSON terminals).
+
+
+### 9.6 EF-parity gaps — Phase 4: date/time member parts (2026-12-13)
+
+Probe matrix dated above. `SqlDatePartNode` + translators intercept
+date/time part members before chain extraction and recurse on the inner
+operand, so parts compose (IN over `Year`, `Date.Day` chains, navigation
+terminals in SET) and JSON/flattened operands share one path. Emission is
+transcribed from probes: SqlServer `DATEPART`/`CONVERT(date|time, ...)`;
+Sqlite `CAST(strftime(...) AS INTEGER)` with EF's `rtrim(rtrim(strftime(...)))`
+Date/TimeOfDay forms (TimeOnly parts use EF11's form on both TFMs — EF10
+Sqlite rejects them; DateTimeOffset parts throw on Sqlite); Npgsql
+`date_part(... AT TIME ZONE 'UTC')::int` for DateTime/DateTimeOffset,
+plain `date_part` for DateOnly/TimeOnly, `date_trunc('day', ..., 'UTC')` for
+DateTime.Date. TimeSpan parts are supported exactly where probed (SqlServer
+`Hours` only; Npgsql all probed totals/components via `date_part('epoch'...)`;
+Sqlite none) — this supersedes the spec's blanket TimeSpan non-goal.
+Mid-chain scalar diagnostics now name the mapped scalar and the unsupported
+member instead of claiming the member is missing from the model.
+
+
+### 9.7 EF-parity gaps — Phase 5: Convert cast node (2026-12-13)
+
+Probe matrix dated above. `SqlCastNode` wraps Convert operands in both
+translators (parity everywhere, including direct root columns — the resolved
+human decision). No-ops emit no CAST: int->int, enum->underlying, casts TO an
+enum type, and parameter operands fold by evaluating the whole Convert
+(captured casts become cast-typed parameters, e.g. (long)capturedInt,
+(decimal)(int)2.9 -> 2m). Comparison conversion keys on the cast target:
+values already in the cast domain pass through, terminal-domain values
+convert through the terminal property (JSON-aware). Emission: SqlServer
+`CAST(x AS float|int|bigint|decimal(18,2)|...)`, Sqlite `CAST(x AS REAL|INTEGER|NUMERIC)`
+(decimal cast is NUMERIC: EF's probed TEXT spelling only compares
+correctly with its registered ef_compare function, which this library does
+not register, and raw TEXT comparison is lexical and wrong, for example
+'10' > '3' is false; library decimal comparisons remain plain), Npgsql postfix
+`x::double precision|int|bigint|numeric|...` (EF's CAST-wrapped double-cast
+over JSON reads is emitted as inner CAST + postfix — same semantics).
+User-visible fix: `(double)x.Details.Zone / x.Key2` no longer truncates via
+integer division. Golden churn is confined to cast shapes (navigation
+`(int)x.Order.Amount`, Math chains, captured-cast parameter types).

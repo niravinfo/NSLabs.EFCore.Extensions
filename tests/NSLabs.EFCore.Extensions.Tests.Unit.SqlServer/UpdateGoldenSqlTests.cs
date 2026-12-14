@@ -137,7 +137,7 @@ public class UpdateGoldenSqlTests
     }
 
     [Fact]
-    public void Captured_conversion_in_predicate_keeps_original_parameter_type()
+    public void Captured_conversion_in_predicate_applies_cast_to_parameter_type()
     {
         int capturedInt = 3;
 
@@ -146,9 +146,24 @@ public class UpdateGoldenSqlTests
                 .Where(x => x.Id > (long)capturedInt)
                 .Set(x => x.Created, new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc))));
 
-        // Translators strip captured Convert nodes before Evaluate; this is pre-P2 behavior.
+        // EF-parity Phase 5: a captured Convert folds to a cast-typed
+        // parameter (long), matching EF's parameter binding for the cast.
         var p = Harness.Params(parameters);
-        Assert.IsType<int>(p["@p1"]);
-        Assert.Equal(3, p["@p1"]);
+        Assert.IsType<long>(p["@p1"]);
+        Assert.Equal(3L, p["@p1"]);
+    }
+
+    [Fact]
+    public void Captured_conversion_evaluation_failure_propagates()
+    {
+        var accesses = 0;
+        Func<int> next = () => ++accesses == 1 ? 3 : throw new InvalidOperationException("second access");
+
+        var ex = Assert.ThrowsAny<InvalidOperationException>(() => Harness.GenerateSingle(b => b
+            .Update<AuditLog>(op => op
+                .Where(x => x.Id > (long)next())
+                .Set(x => x.Created, new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc)))));
+
+        Assert.Contains("second access", ex.Message);
     }
 }

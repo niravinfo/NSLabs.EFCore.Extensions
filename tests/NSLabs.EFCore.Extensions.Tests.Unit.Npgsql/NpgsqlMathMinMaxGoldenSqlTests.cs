@@ -79,7 +79,7 @@ public class NpgsqlMathMinMaxGoldenSqlTests
                 .Where(x => x.Id == 1)
                 .Set(x => x.Key2, x => Math.Min((int)Math.Round((double)x.Key2 / x.Key3, 4), x.Key2))));
 
-        Assert.Contains("LEAST(ROUND((\"Key2\" / \"Key3\"), @p0), \"Key2\")", sql);
+        Assert.Contains("LEAST(ROUND((\"Key2\"::double precision / \"Key3\"::double precision), @p0)::int, \"Key2\")", sql);
         Assert.Equal(4, NpgsqlHarness.Params(parameters)["@p0"]);
     }
 
@@ -155,7 +155,7 @@ public class NpgsqlMathMinMaxGoldenSqlTests
                 .Where(x => x.Id == 1)
                 .Set(x => x.Key2, x => (int)MathF.Min(x.Key2, 5f))));
 
-        Assert.Contains("LEAST(\"Key2\", @p", sql);
+        Assert.Contains("LEAST(\"Key2\"::real, @p0)::int", sql);
     }
 
     [Fact]

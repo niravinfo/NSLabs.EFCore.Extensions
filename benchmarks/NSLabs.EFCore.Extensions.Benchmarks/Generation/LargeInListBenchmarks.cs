@@ -34,6 +34,11 @@ public class LargeInListBenchmarks : BenchmarkBase
             .Where(x => _warmIds.Contains(x.Id))
             .Set(x => x.Active, true));
         SqlServerGenerationHarness.Generate(warm, context: _context);
+        var warmComputed = new BulkBatch(_context);
+        warmComputed.Update<BenchItem>(op => op
+            .Where(x => _warmIds.Contains(x.Key2 + 1))
+            .Set(x => x.Active, true));
+        SqlServerGenerationHarness.Generate(warmComputed, context: _context);
     }
 
     [GlobalCleanup]
@@ -46,6 +51,20 @@ public class LargeInListBenchmarks : BenchmarkBase
         var batch = new BulkBatch(_context);
         batch.Update<BenchItem>(op => op
             .Where(x => ids.Contains(x.Id))
+            .Set(x => x.Active, false)
+            .Set(x => x.Key3, 42));
+        return SqlServerGenerationHarness.Generate(batch, context: _context).Count;
+    }
+
+    // Computed operand (Key2 + 1) cannot take the fast single-param form on
+    // SqlServer: every value stays expanded (EfParity computed-IN shapes).
+    [Benchmark]
+    public int BindAndGenerateComputedIn()
+    {
+        var ids = _ids;
+        var batch = new BulkBatch(_context);
+        batch.Update<BenchItem>(op => op
+            .Where(x => ids.Contains(x.Key2 + 1))
             .Set(x => x.Active, false)
             .Set(x => x.Key3, 42));
         return SqlServerGenerationHarness.Generate(batch, context: _context).Count;

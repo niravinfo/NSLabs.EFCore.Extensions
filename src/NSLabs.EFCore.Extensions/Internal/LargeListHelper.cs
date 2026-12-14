@@ -74,49 +74,131 @@ internal static class LargeListHelper
         return nonNullCount > threshold || opOverBudget;
     }
 
+    // Fast single-param IN forms (OPENJSON / json_each) are only valid for
+    // bare terminals whose CLR type equals the operand result type: the
+    // typed payload must describe the values the operand produces. Computed
+    // operands (arithmetic, methods, date parts, casts) stay on the slow
+    // multi-param path on SqlServer/Sqlite; Npgsql's runtime-typed array
+    // path does not consult this (its element type follows the values).
+    public static bool IsFastInEligible(SqlInNode node)
+    {
+        if (node.ScalarProperty is null)
+        {
+            return false;
+        }
+
+        var terminalClr = Nullable.GetUnderlyingType(node.ScalarProperty.ClrType) ?? node.ScalarProperty.ClrType;
+        if (terminalClr.IsEnum)
+        {
+            terminalClr = Enum.GetUnderlyingType(terminalClr);
+        }
+
+        var resultClr = Nullable.GetUnderlyingType(node.ResultType) ?? node.ResultType;
+        if (resultClr.IsEnum)
+        {
+            resultClr = Enum.GetUnderlyingType(resultClr);
+        }
+
+        return terminalClr == resultClr;
+    }
+
+    // Whether emission re-emits the operand for the null expansion
+    // (OR <operand> IS NULL / AND <operand> IS NOT NULL): on the positive
+    // form only when the list contains null and the operand is nullable;
+    // negated always when nullable (one of the two expansions always fires).
+    public static bool InExpansionFires(SqlInNode node, bool negated)
+    {
+        var nullable = node.ScalarProperty?.IsNullable ?? true;
+        if (!nullable)
+        {
+            return false;
+        }
+
+        return negated || node.Negated || NonNullCount(node.Values) != node.Values.Count;
+    }
+
     public static int DecidedInCost(SqlInNode node, int threshold, bool opOverBudget)
     {
         var nonNullCount = NonNullCount(node.Values);
-        var flippable = !IsByteArrayElementList(node.Values);
+        var flippable = IsFastInEligible(node) && !IsByteArrayElementList(node.Values);
         return UseFastInPath(nonNullCount, flippable, threshold, opOverBudget) ? 1 : nonNullCount;
     }
 
-    // Slow-total walk: every IN at its slow (non-null) cost. Must stay arm-for-arm in
-    // sync with each generator's decided-walk; only the SqlInNode arm differs.
-    public static int SlowCountNode(SqlNode? node) => node switch
+    // How an IN node's own values cost parameters under a counting walk.
+    // Slow: every non-null value (the planning upper bound). Decided: the
+    // provider's threshold decision (fast single-param form vs expanded).
+    // SingleParamArray: always one array parameter (byte[]-element lists
+    // stay expanded), used by the provider whose IN form is ANY(array).
+    internal enum CountInMode
+    {
+        Slow,
+        Decided,
+        SingleParamArray
+    }
+
+    // The one parameter-counting traversal. Every SqlNode subtype is
+    // enumerated here with identical recursion semantics; only the IN
+    // arm's cost differs by mode (plus threshold/opOverBudget for Decided,
+    // supplied by the provider next to its generator). An unhandled node
+    // type throws loudly instead of counting 0, so chunk planning can
+    // never silently disagree with emission.
+    public static int CountNode(SqlNode? node, CountInMode inMode, int threshold, bool opOverBudget) => node switch
     {
         null => 0,
         SqlParameterNode => 1,
-        SqlBinaryNode binary => SlowCountNode(binary.Left) + SlowCountNode(binary.Right),
-        SqlNotNode not => SlowCountNode(not.Inner),
-        SqlUnaryNode unary => SlowCountNode(unary.Inner),
-        SqlConditionalNode cond => SlowCountNode(cond.Test) + SlowCountNode(cond.IfTrue) + SlowCountNode(cond.IfFalse),
-        SqlCoalesceNode co => SlowCountNode(co.Left) + SlowCountNode(co.Right),
-        SqlMethodCallNode method => SlowCountMethodArgs(method),
+        SqlBinaryNode binary => CountNode(binary.Left, inMode, threshold, opOverBudget) + CountNode(binary.Right, inMode, threshold, opOverBudget),
+        SqlNotNode not => not.Inner is SqlInNode inNot ? CountIn(inNot, negated: true, inMode, threshold, opOverBudget) : CountNode(not.Inner, inMode, threshold, opOverBudget),
+        SqlUnaryNode unary => CountNode(unary.Inner, inMode, threshold, opOverBudget),
+        SqlConditionalNode cond => CountNode(cond.Test, inMode, threshold, opOverBudget) + CountNode(cond.IfTrue, inMode, threshold, opOverBudget) + CountNode(cond.IfFalse, inMode, threshold, opOverBudget),
+        SqlCoalesceNode co => CountNode(co.Left, inMode, threshold, opOverBudget) + CountNode(co.Right, inMode, threshold, opOverBudget),
+        SqlBoolValueNode boolValue => CountNode(boolValue.Inner, inMode, threshold, opOverBudget),
+        SqlDatePartNode datePart => CountNode(datePart.Inner, inMode, threshold, opOverBudget),
+        SqlCastNode cast => CountNode(cast.Inner, inMode, threshold, opOverBudget),
+        SqlMethodCallNode method => CountMethodArgs(method, inMode, threshold, opOverBudget),
         SqlColumnNode => 0,
         SqlBooleanNode => 0,
-        SqlNullCheckNode => 0,
-        SqlLikeNode => 1,
-        SqlInNode inNode => NonNullCount(inNode.Values),
+        SqlNullCheckNode nullCheck => nullCheck.Operand is not null ? CountNode(nullCheck.Operand, inMode, threshold, opOverBudget) : 0,
+        SqlLikeNode like => CountNode(like.Operand, inMode, threshold, opOverBudget) + 1,
+        SqlInNode inNode => CountIn(inNode, negated: false, inMode, threshold, opOverBudget),
         SqlIsEmptyNode => 0,
-        // Same recursion semantics as the provider CountDecidedNode walks: a navigation
-        // subquery's params (if a later tier ever puts one inside nav.Inner) are counted,
-        // never silently dropped as 0.
-        SqlNavigationNode navigation => SlowCountNode(navigation.Inner),
+        // Navigation subqueries contribute whatever their inner expression
+        // costs (0 today: join columns come from EF metadata).
+        SqlNavigationNode navigation => CountNode(navigation.Inner, inMode, threshold, opOverBudget),
         SqlJsonValueNode => 0,
-        // Contract (fix round 1): this walk is the slow-path twin of the providers'
-        // CountDecidedNode walks and must enumerate every SqlNode subtype they do;
-        // an unhandled type means chunk-boundary planning could disagree with
-        // emission, so it throws loudly instead of counting 0.
-        _ => throw new NotSupportedException($"Node '{node.GetType().Name}' is not handled by SlowCountNode.")
+        _ => throw new NotSupportedException($"Node '{node.GetType().Name}' is not handled by CountNode.")
     };
 
-    public static int SlowCountMethodArgs(SqlMethodCallNode method)
+    // Slow-total walk: every IN at its slow (non-null) cost.
+    public static int SlowCountNode(SqlNode? node)
+        => CountNode(node, CountInMode.Slow, threshold: 0, opOverBudget: false);
+
+    private static int CountIn(SqlInNode node, bool negated, CountInMode inMode, int threshold, bool opOverBudget)
+    {
+        var operandCost = CountNode(node.Operand, inMode, threshold, opOverBudget);
+        var expandedOperandCost = operandCost * (InExpansionFires(node, negated) ? 2 : 1);
+        return inMode switch
+        {
+            CountInMode.Slow => NonNullCount(node.Values) + expandedOperandCost,
+            CountInMode.Decided => DecidedInCost(node, threshold, opOverBudget) + expandedOperandCost,
+            // Always-ANY: one array param per IN (0 for empty/all-null shapes);
+            // byte[]-element lists stay multi-param (v1), cost per non-null value.
+            CountInMode.SingleParamArray => SingleParamArrayCost(node) + expandedOperandCost,
+            _ => throw new ArgumentOutOfRangeException(nameof(inMode), inMode, "Unknown IN counting mode.")
+        };
+    }
+
+    private static int SingleParamArrayCost(SqlInNode node)
+    {
+        var nonNullCount = NonNullCount(node.Values);
+        return nonNullCount == 0 ? 0 : IsByteArrayElementList(node.Values) ? nonNullCount : 1;
+    }
+
+    private static int CountMethodArgs(SqlMethodCallNode method, CountInMode inMode, int threshold, bool opOverBudget)
     {
         var sum = 0;
         for (var i = 0; i < method.Args.Count; i++)
         {
-            sum += SlowCountNode(method.Args[i]);
+            sum += CountNode(method.Args[i], inMode, threshold, opOverBudget);
         }
 
         return sum;

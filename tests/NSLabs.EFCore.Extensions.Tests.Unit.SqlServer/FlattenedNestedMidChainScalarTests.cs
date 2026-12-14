@@ -5,32 +5,43 @@ namespace NSLabs.EFCore.Extensions.Tests.Unit.SqlServer;
 public class FlattenedNestedMidChainScalarTests
 {
     [Fact]
-    public void Where_through_member_on_scalar_column_throws_not_part_of_model()
+    public void Where_through_member_on_scalar_column_renders_length()
     {
-        // x.Name.Length: 'Length' is not a supported predicate member and 'Name' is a scalar
-        // column; the chain must fail with the unsupported-member diagnostic, not bind [Name].
-        var ex = Assert.Throws<InvalidOperationException>(() => Harness.GenerateSingle(b => b
+        // x.Key1.Length: 'Length' on a scalar string column renders LEN over
+        // the column (EF-parity Phase 2), for direct members too.
+        var (sql, _) = Harness.GenerateSingle(b => b
             .Update<Item>(op => op
                 .Where(x => x.Key1.Length > 3)
-                .Set(x => x.Key2, 1))));
+                .Set(x => x.Key2, 1)));
 
-        Assert.Equal(
-            "Property 'Item.Length' is not part of the EF model and cannot be used in bulk operations.",
-            ex.Message);
+        Assert.Contains("LEN([Key1]) > @p", sql);
     }
 
     [Fact]
-    public void Set_rhs_through_member_on_scalar_column_throws_not_part_of_model()
+    public void Set_rhs_through_member_on_scalar_column_renders_datepart_chain()
     {
-        // x.CreatedAt.Date.Day: 'CreatedAt' is a scalar column; a chain through it must throw
-        // rather than emit SQL against [CreatedAt].
+        // x.CreatedAt.Date.Day: date parts compose through the scalar chain
+        // (EF-parity Phase 4): DATEPART over CONVERT(date, ...).
+        var (sql, _) = Harness.GenerateSingle(b => b
+            .Update<Item>(op => op
+                .Where(x => x.Id == 1)
+                .Set(x => x.Key2, x => x.CreatedAt.Date.Day)));
+
+        Assert.Contains("DATEPART(day, CONVERT(date, [CreatedAt]))", sql);
+    }
+
+    [Fact]
+    public void Set_rhs_through_unsupported_member_on_scalar_column_throws_naming_scalar()
+    {
+        // x.CreatedAt.Kind: 'Kind' is not a supported part; the diagnostic must
+        // name the mapped scalar instead of claiming it is missing from the model.
         var ex = Assert.Throws<InvalidOperationException>(() => Harness.GenerateSingle(b => b
             .Update<Item>(op => op
                 .Where(x => x.Id == 1)
-                .Set(x => x.Key2, x => x.CreatedAt.Date.Day))));
+                .Set(x => x.Key2, x => (int)x.CreatedAt.Kind))));
 
-        Assert.Equal(
-            "Property 'Item.Date' is not part of the EF model and cannot be used in bulk operations.",
-            ex.Message);
+        Assert.Contains("Item.CreatedAt", ex.Message);
+        Assert.Contains("scalar", ex.Message);
+        Assert.DoesNotContain("is not part of the EF model", ex.Message);
     }
 }

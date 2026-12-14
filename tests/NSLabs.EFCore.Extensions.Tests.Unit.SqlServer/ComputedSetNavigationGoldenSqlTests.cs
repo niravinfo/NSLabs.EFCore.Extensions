@@ -8,7 +8,7 @@ namespace NSLabs.EFCore.Extensions.Tests.Unit.SqlServer;
 public class ComputedSetNavigationGoldenSqlTests
 {
     private const string ItemOrderAmountSubquery =
-        "(SELECT [n0].[Amount] FROM [Orders] AS [n0] WHERE [n0].[OrderNo] = [Items].[OrderNo])";
+        "CAST((SELECT [n0].[Amount] FROM [Orders] AS [n0] WHERE [n0].[OrderNo] = [Items].[OrderNo]) AS int)";
 
     [Fact]
     public void Single_hop_reference_navigation_reads_related_scalar()
@@ -82,7 +82,7 @@ public class ComputedSetNavigationGoldenSqlTests
 
         Assert.Contains(
             "WHEN MATCHED THEN UPDATE SET [Key3] = " +
-            "(SELECT [n0].[Amount] FROM [Orders] AS [n0] WHERE [n0].[OrderNo] = [t].[OrderNo]) " +
+            "CAST((SELECT [n0].[Amount] FROM [Orders] AS [n0] WHERE [n0].[OrderNo] = [t].[OrderNo]) AS int) " +
             "WHEN NOT MATCHED",
             sql);
 

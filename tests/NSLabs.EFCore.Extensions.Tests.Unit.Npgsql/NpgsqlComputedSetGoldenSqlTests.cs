@@ -68,10 +68,10 @@ public class NpgsqlComputedSetGoldenSqlTests
         Assert.Contains("ABS(\"Key2\")", sqlAbs);
 
         var (sqlCeil, _) = NpgsqlHarness.GenerateSingle(b => b.Update<Item>(op => op.Where(x => x.Id == 1).Set(x => x.Key2, x => (int)Math.Ceiling((double)x.Key2))));
-        Assert.Contains("CEIL(\"Key2\")", sqlCeil);
+        Assert.Contains("CEIL(\"Key2\"::double precision)", sqlCeil);
 
         var (sqlFloor, _) = NpgsqlHarness.GenerateSingle(b => b.Update<Item>(op => op.Where(x => x.Id == 1).Set(x => x.Key2, x => (int)Math.Floor((double)x.Key2))));
-        Assert.Contains("FLOOR(\"Key2\")", sqlFloor);
+        Assert.Contains("FLOOR(\"Key2\"::double precision)", sqlFloor);
 
         var (sqlTrunc, _) = NpgsqlHarness.GenerateSingle(b => b.Update<Item>(op => op.Where(x => x.Id == 1).Set(x => x.Key2, x => (int)Math.Truncate((double)x.Key2))));
         Assert.Contains("TRUNC(", sqlTrunc);

@@ -403,9 +403,8 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
                 ModelBinder.EnsureWritable(target.Property);
                 if (valueExpression is not null)
                 {
-                    var sqlNode = SetExpressionTranslator.Translate(valueExpression, entityType, valueExpression.Parameters[0]);
+                    var sqlNode = SetExpressionTranslator.TranslatePatchValue(valueExpression, entityType, valueExpression.Parameters[0]);
                     ValidateComputedAssignmentType(target.Property, valueExpression);
-                    NormalizeComputedParameters(sqlNode);
                     operation.Assignments.Add(new BoundAssignment
                     {
                         Property = target.Property,
@@ -432,7 +431,6 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
                 ModelBinder.EnsureWritable(target.Property);
                 var sqlNode = SetExpressionTranslator.Translate(valueExpression, entityType, valueExpression.Parameters[0]);
                 ValidateComputedAssignmentType(target.Property, valueExpression);
-                NormalizeComputedParameters(sqlNode);
                 operation.Assignments.Add(new BoundAssignment { Property = target.Property, ValueExpression = sqlNode });
             }
             else
@@ -573,9 +571,8 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
                 ModelBinder.EnsureWritable(target.Property);
                 if (valueExpression is not null)
                 {
-                    var sqlNode = SetExpressionTranslator.Translate(valueExpression, entityType, valueExpression.Parameters[0]);
+                    var sqlNode = SetExpressionTranslator.TranslatePatchValue(valueExpression, entityType, valueExpression.Parameters[0]);
                     ValidateComputedAssignmentType(target.Property, valueExpression);
-                    NormalizeComputedParameters(sqlNode);
                     operation.Assignments.Add(new BoundAssignment
                     {
                         Property = target.Property,
@@ -602,7 +599,6 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
                 ModelBinder.EnsureWritable(target.Property);
                 var sqlNode = SetExpressionTranslator.Translate(valueExpression, entityType, valueExpression.Parameters[0]);
                 ValidateComputedAssignmentType(target.Property, valueExpression);
-                NormalizeComputedParameters(sqlNode);
                 operation.Assignments.Add(new BoundAssignment { Property = target.Property, ValueExpression = sqlNode });
             }
             else
@@ -938,40 +934,4 @@ public sealed class BulkBatch(DbContext context) : IBulkBatch
         => Type.GetTypeCode(type) is TypeCode.Byte or TypeCode.SByte or TypeCode.Int16 or TypeCode.UInt16
             or TypeCode.Int32 or TypeCode.UInt32 or TypeCode.Int64 or TypeCode.UInt64
             or TypeCode.Single or TypeCode.Double or TypeCode.Decimal;
-
-    private static void NormalizeComputedParameters(SqlNode node)
-    {
-        switch (node)
-        {
-            case SqlParameterNode:
-                break;
-            case SqlBinaryNode binary:
-                NormalizeComputedParameters(binary.Left);
-                NormalizeComputedParameters(binary.Right);
-                break;
-            case SqlUnaryNode unary:
-                NormalizeComputedParameters(unary.Inner);
-                break;
-            case SqlNotNode not:
-                NormalizeComputedParameters(not.Inner);
-                break;
-            case SqlConditionalNode cond:
-                NormalizeComputedParameters(cond.Test);
-                NormalizeComputedParameters(cond.IfTrue);
-                NormalizeComputedParameters(cond.IfFalse);
-                break;
-            case SqlCoalesceNode co:
-                NormalizeComputedParameters(co.Left);
-                NormalizeComputedParameters(co.Right);
-                break;
-            case SqlMethodCallNode method:
-                foreach (var arg in method.Args)
-                    NormalizeComputedParameters(arg);
-                break;
-            case SqlColumnNode:
-            case SqlBooleanNode:
-            case SqlNullCheckNode:
-                break;
-        }
-    }
 }

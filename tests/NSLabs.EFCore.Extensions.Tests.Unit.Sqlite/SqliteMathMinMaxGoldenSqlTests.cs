@@ -79,7 +79,7 @@ public class SqliteMathMinMaxGoldenSqlTests
                 .Where(x => x.Id == 1)
                 .Set(x => x.Key2, x => Math.Min((int)Math.Round((double)x.Key2 / x.Key3, 4), x.Key2))));
 
-        Assert.Contains("MIN(ROUND((\"Key2\" / \"Key3\"), @p0), \"Key2\")", sql);
+        Assert.Contains("MIN(CAST(ROUND((CAST(\"Key2\" AS REAL) / CAST(\"Key3\" AS REAL)), @p0) AS INTEGER), \"Key2\")", sql);
         Assert.Equal(4, SqliteHarness.Params(parameters)["@p0"]);
     }
 
@@ -155,7 +155,7 @@ public class SqliteMathMinMaxGoldenSqlTests
                 .Where(x => x.Id == 1)
                 .Set(x => x.Key2, x => (int)MathF.Min(x.Key2, 5f))));
 
-        Assert.Contains("MIN(\"Key2\", @p", sql);
+        Assert.Contains("CAST(MIN(CAST(\"Key2\" AS REAL), @p0) AS INTEGER)", sql);
     }
 
     [Fact]

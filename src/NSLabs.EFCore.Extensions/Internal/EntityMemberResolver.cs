@@ -184,6 +184,48 @@ internal static class EntityMemberResolver
     }
 
     /// <summary>
+    /// Maps a member to a supported scalar date/time part by declaring type and
+    /// name. Only parts EF translates somewhere (probe matrix) map; everything
+    /// else returns false and keeps the existing diagnostics.
+    /// </summary>
+    internal static bool TryParseDatePart(MemberInfo member, out SqlDatePart part)
+    {
+        part = default;
+        var decl = member.DeclaringType;
+        if (decl == typeof(TimeSpan))
+        {
+            switch (member.Name)
+            {
+                case "TotalDays": part = SqlDatePart.TotalDays; return true;
+                case "TotalHours": part = SqlDatePart.TotalHours; return true;
+                case "TotalMinutes": part = SqlDatePart.TotalMinutes; return true;
+                case "TotalSeconds": part = SqlDatePart.TotalSeconds; return true;
+                case "Days": part = SqlDatePart.Days; return true;
+                case "Hours": part = SqlDatePart.Hours; return true;
+                default: return false;
+            }
+        }
+
+        if (decl == typeof(DateTime) || decl == typeof(DateTimeOffset) || decl == typeof(DateOnly) || decl == typeof(TimeOnly))
+        {
+            switch (member.Name)
+            {
+                case "Year": part = SqlDatePart.Year; return true;
+                case "Month": part = SqlDatePart.Month; return true;
+                case "Day": part = SqlDatePart.Day; return true;
+                case "Hour": part = SqlDatePart.Hour; return true;
+                case "Minute": part = SqlDatePart.Minute; return true;
+                case "Second": part = SqlDatePart.Second; return true;
+                case "Date": part = SqlDatePart.Date; return true;
+                case "TimeOfDay": part = SqlDatePart.TimeOfDay; return true;
+                default: return false;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
     /// Extracts the member chain rooted at <paramref name="entityParameter"/> (root -> leaf),
     /// unwrapping Convert/ConvertChecked/TypeAs casts between links. Returns false for chains
     /// rooted anywhere else (captured variables, EF.Functions, ...).
@@ -243,19 +285,21 @@ internal static class EntityMemberResolver
                         return hop;
                     }
 
-                    // A scalar mid-chain cannot be traversed further; use the diagnostic the
-                    // unsupported-member path already produces for the offending member.
+                    // A scalar mid-chain cannot be traversed further; name the actual
+                    // shape (mapped scalar + unsupported member) instead of claiming
+                    // the member is missing from the model.
                     throw new InvalidOperationException(
-                        $"Property '{current.DisplayName()}.{chain[i + 1].Name}' is not part of the EF model and cannot be used in bulk operations.");
+                        $"Property '{current.DisplayName()}.{chain[i].Name}' is a scalar; member '{chain[i + 1].Name}' cannot be read through it and is not supported in bulk operations. Read or compare the scalar '{chain[i].Name}' directly (supported scalar parts such as Length and date/time parts are handled by the translators).");
 
                 case MemberResolutionKind.JsonScalar:
                     if (i != chain.Count - 1)
                     {
-                        // A JSON scalar is terminal: further members (e.g. x.Contact.City.Length)
-                        // would silently truncate the chain; use the same diagnostic the
-                        // mid-chain scalar guard uses for the offending member (review fix round 1).
+                        // A JSON scalar is terminal for chain walking: further members
+                        // (e.g. x.Contact.City.Length) are intercepted by the translators
+                        // when supported (Length/date parts); anything reaching here is
+                        // an unsupported member on a mapped scalar — name that shape.
                         throw new InvalidOperationException(
-                            $"Property '{current.DisplayName()}.{chain[i + 1].Name}' is not part of the EF model and cannot be used in bulk operations.");
+                            $"Property '{current.DisplayName()}.{chain[i].Name}' is a scalar JSON member; member '{chain[i + 1].Name}' cannot be read through it and is not supported in bulk operations. Read or compare the scalar '{chain[i].Name}' directly (supported scalar parts such as Length and date/time parts are handled by the translators).");
                     }
 
                     // Terminal path is container-relative; only the segments between the

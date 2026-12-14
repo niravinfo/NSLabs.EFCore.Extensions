@@ -151,7 +151,7 @@ public class ValidationTests
     {
         Assert.Throws<NotSupportedException>(() => Harness.GenerateSingle(b => b
             .Update<Item>(op => op
-                .Where(x => x.Key1.Trim() == "a")
+                .Where(x => Math.Pow(x.Key2, 2) > 3)
                 .Set(x => x.Key3, 1))));
     }
 
