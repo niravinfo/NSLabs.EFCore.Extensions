@@ -560,53 +560,10 @@ internal static class SqlServerSqlGenerator
         return count;
     }
 
-    private static int CountDecidedNode(SqlNode? node, bool opOverBudget) => node switch
-    {
-        null => 0,
-        SqlParameterNode => 1,
-        SqlBinaryNode binary => CountDecidedNode(binary.Left, opOverBudget) + CountDecidedNode(binary.Right, opOverBudget),
-        SqlNotNode not => not.Inner is SqlInNode inNot ? CountInDecided(inNot, negated: true, opOverBudget) : CountDecidedNode(not.Inner, opOverBudget),
-        SqlUnaryNode unary => CountDecidedNode(unary.Inner, opOverBudget),
-        SqlConditionalNode cond => CountDecidedNode(cond.Test, opOverBudget) + CountDecidedNode(cond.IfTrue, opOverBudget) + CountDecidedNode(cond.IfFalse, opOverBudget),
-        SqlCoalesceNode co => CountDecidedNode(co.Left, opOverBudget) + CountDecidedNode(co.Right, opOverBudget),
-        SqlBoolValueNode boolValue => CountDecidedNode(boolValue.Inner, opOverBudget),
-        SqlDatePartNode datePart => CountDecidedNode(datePart.Inner, opOverBudget),
-        SqlCastNode cast => CountDecidedNode(cast.Inner, opOverBudget),
-        SqlMethodCallNode method => CountDecidedMethodArgs(method, opOverBudget),
-        SqlColumnNode => 0,
-        SqlBooleanNode => 0,
-        SqlNullCheckNode nullCheck => nullCheck.Operand is not null ? CountDecidedNode(nullCheck.Operand, opOverBudget) : 0,
-        SqlLikeNode like => CountDecidedNode(like.Operand, opOverBudget) + 1,
-        SqlInNode inNode => CountInDecided(inNode, negated: false, opOverBudget),
-        SqlIsEmptyNode => 0,
-        // Correlated subquery: join columns come from EF metadata, so it costs 0 parameters
-        // (whatever its inner expression costs is recursed into).
-        SqlNavigationNode navigation => CountDecidedNode(navigation.Inner, opOverBudget),
-        SqlJsonValueNode => 0,
-        // Contract (fix round 1): every node type reachable from SET-RHS translation must be
-        // enumerated above with the same recursion semantics LargeListHelper.SlowCountNode
-        // uses, so planning and emission can never silently disagree. Unknown = loud failure.
-        _ => throw new NotSupportedException($"Node '{node.GetType().Name}' is not handled by CountDecidedNode.")
-    };
-
-    private static int CountInDecided(SqlInNode node, bool negated, bool opOverBudget)
-    {
-        var operandCost = CountDecidedNode(node.Operand, opOverBudget);
-        return LargeListHelper.DecidedInCost(node, LargeListThreshold, opOverBudget)
-            + operandCost * (LargeListHelper.InExpansionFires(node, negated) ? 2 : 1);
-    }
-
-    private static int CountDecidedMethodArgs(SqlMethodCallNode method, bool opOverBudget)
-    {
-        // EF Core pattern: manual loop vs LINQ Sum
-        var sum = 0;
-        for (var i = 0; i < method.Args.Count; i++)
-        {
-            sum += CountDecidedNode(method.Args[i], opOverBudget);
-        }
-
-        return sum;
-    }
+    // Counting traversal is shared (LargeListHelper.CountNode); this
+    // provider supplies only its threshold and the decided IN cost mode.
+    private static int CountDecidedNode(SqlNode? node, bool opOverBudget)
+        => LargeListHelper.CountNode(node, LargeListHelper.CountInMode.Decided, LargeListThreshold, opOverBudget);
 
     internal static string Quote(string identifier)
     {

@@ -424,54 +424,11 @@ internal static class NpgsqlSqlGenerator
         return count;
     }
 
-    private static int CountParameterNodes(SqlNode? node) => node switch
-    {
-        null => 0,
-        SqlParameterNode => 1,
-        SqlBinaryNode binary => CountParameterNodes(binary.Left) + CountParameterNodes(binary.Right),
-        SqlNotNode not => not.Inner is SqlInNode inNot ? CountInDecided(inNot, negated: true) : CountParameterNodes(not.Inner),
-        SqlUnaryNode unary => CountParameterNodes(unary.Inner),
-        SqlConditionalNode cond => CountParameterNodes(cond.Test) + CountParameterNodes(cond.IfTrue) + CountParameterNodes(cond.IfFalse),
-        SqlCoalesceNode co => CountParameterNodes(co.Left) + CountParameterNodes(co.Right),
-        SqlBoolValueNode boolValue => CountParameterNodes(boolValue.Inner),
-        SqlDatePartNode datePart => CountParameterNodes(datePart.Inner),
-        SqlCastNode cast => CountParameterNodes(cast.Inner),
-        SqlMethodCallNode method => CountMethodArgs(method),
-        SqlColumnNode => 0,
-        SqlBooleanNode => 0,
-        SqlNullCheckNode nullCheck => nullCheck.Operand is not null ? CountParameterNodes(nullCheck.Operand) : 0,
-        SqlLikeNode like => CountParameterNodes(like.Operand) + 1,
-        // Always-ANY: one array param per IN (0 for empty/all-null shapes).
-        // byte[]-element lists stay multi-param (v1) and cost per non-null value.
-        SqlInNode inNode => CountInDecided(inNode, negated: false),
-        SqlIsEmptyNode => 0,
-        // Same recursion semantics as the other providers' counting walks: navigation
-        // subqueries contribute whatever their inner expression costs (0 today).
-        SqlNavigationNode navigation => CountParameterNodes(navigation.Inner),
-        SqlJsonValueNode => 0,
-        // Contract (fix round 1): every node type reachable from SET-RHS translation must
-        // be enumerated above with the same recursion semantics as LargeListHelper.SlowCountNode,
-        // so planning and emission can never silently agree to disagree.
-        _ => throw new NotSupportedException($"Node '{node.GetType().Name}' is not handled by CountParameterNodes.")
-    };
-
-    private static int CountInDecided(SqlInNode node, bool negated)
-    {
-        var operandCost = CountParameterNodes(node.Operand);
-        var baseCost = LargeListHelper.NonNullCount(node.Values) == 0
-            ? 0
-            : LargeListHelper.IsByteArrayElementList(node.Values)
-                ? LargeListHelper.NonNullCount(node.Values)
-                : 1;
-        return baseCost + operandCost * (LargeListHelper.InExpansionFires(node, negated) ? 2 : 1);
-    }
-
-    private static int CountMethodArgs(SqlMethodCallNode method)
-    {
-        var sum = 0;
-        for (var i = 0; i < method.Args.Count; i++) sum += CountParameterNodes(method.Args[i]);
-        return sum;
-    }
+    // Counting traversal is shared (LargeListHelper.CountNode); this
+    // provider's INs always cost one array parameter (SingleParamArray
+    // mode, which ignores threshold/opOverBudget).
+    private static int CountParameterNodes(SqlNode? node)
+        => LargeListHelper.CountNode(node, LargeListHelper.CountInMode.SingleParamArray, threshold: 0, opOverBudget: false);
 
     internal static string Quote(string identifier)
     {
