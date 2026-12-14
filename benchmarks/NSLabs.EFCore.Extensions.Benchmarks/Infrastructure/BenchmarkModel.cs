@@ -41,6 +41,9 @@ public sealed class BenchNestedItem
     public BenchItemDetails Details { get; set; } = new();
 
     public BenchContact? Contact { get; set; }
+
+    // EfParity date-part shapes: direct DateTime column for Year/Month/... reads.
+    public DateTime CreatedAt { get; set; }
 }
 
 public sealed class BenchItemDetails
