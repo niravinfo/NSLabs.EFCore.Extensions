@@ -366,7 +366,7 @@ internal static class SetExpressionTranslator
                     var target = TranslateNode(call.Object, entityType, entityParameter);
                     var start = TranslateNode(call.Arguments[0], entityType, entityParameter);
                     // C# 0-based -> SQL 1-based: start+1
-                    start = AddOne(start);
+                    start = SqlOperand.AddOne(start);
                     if (call.Arguments.Count == 1)
                     {
                         // SUBSTRING(col, start+1, LEN(col))
@@ -446,108 +446,6 @@ internal static class SetExpressionTranslator
             : ModelBinder.ConvertToProvider(terminal, value);
     }
 
-    private static SqlNode AddOne(SqlNode node)
-        => node switch
-        {
-            SqlParameterNode p when p.Value is int i => new SqlParameterNode(i + 1),
-            SqlParameterNode p when p.Value is long l => new SqlParameterNode(l + 1),
-            _ => new SqlBinaryNode(SqlBinaryOperator.Add, node, new SqlParameterNode(1))
-        };
-
-    // Cast wrapping mirroring the predicate translator: real casts for
-    // entity operands, probed no-ops (int->int, enum->underlying) unwrapped,
-    // parameter operands folded by evaluating the whole Convert.
-    private static SqlNode AsCast(SqlNode inner, UnaryExpression convert)
-    {
-        if (inner is SqlParameterNode)
-        {
-            return new SqlParameterNode(NormalizeParamValue(Evaluate(convert)));
-        }
-
-        if (convert.NodeType == ExpressionType.TypeAs)
-        {
-            return inner is SqlColumnNode typeAsColumn
-                ? new SqlColumnNode(typeAsColumn.Property) { ConvertedInTree = true }
-                : inner;
-        }
-
-        if (convert.Type == typeof(object))
-        {
-            // Boxing/reference casts to object are stripped: EF emits no CAST
-            // for boxed IN items, and for explicit (object) casts on typed
-            // columns the column type drives the comparison. (Pre-cast
-            // behavior for these shapes.)
-            return inner is SqlColumnNode objectColumn
-                ? new SqlColumnNode(objectColumn.Property) { ConvertedInTree = true }
-                : inner;
-        }
-
-        var targetType = Nullable.GetUnderlyingType(convert.Type) ?? convert.Type;
-        if (targetType.IsEnum)
-        {
-            // Casts TO an enum type (compiler-generated for enum arithmetic
-            // results) are no-ops: EF translates enum values as their
-            // underlying store type throughout.
-            return inner is SqlColumnNode enumColumn
-                ? new SqlColumnNode(enumColumn.Property) { ConvertedInTree = true }
-                : inner;
-        }
-
-        var operandType = Nullable.GetUnderlyingType(convert.Operand.Type) ?? convert.Operand.Type;
-        if (operandType == targetType)
-        {
-            return inner is SqlColumnNode noopColumn
-                ? new SqlColumnNode(noopColumn.Property) { ConvertedInTree = true }
-                : inner;
-        }
-
-        var terminal = SqlOperand.TerminalProperty(inner);
-        if (terminal is not null)
-        {
-            var terminalClr = Nullable.GetUnderlyingType(terminal.ClrType) ?? terminal.ClrType;
-            var noOp = terminalClr == targetType
-                || (terminalClr.IsEnum && Enum.GetUnderlyingType(terminalClr) == targetType);
-            if (noOp)
-            {
-                return inner is SqlColumnNode termColumn
-                    ? new SqlColumnNode(termColumn.Property) { ConvertedInTree = true }
-                    : inner;
-            }
-        }
-
-        return new SqlCastNode(targetType, inner);
-    }
-
-    private static object? ConvertCastParameter(SqlCastNode cast, IProperty terminal, object? value)
-    {
-        if (value is null)
-        {
-            return value;
-        }
-
-        var valueType = value.GetType();
-        var valueClr = Nullable.GetUnderlyingType(valueType) ?? valueType;
-        if (valueClr == cast.TargetType)
-        {
-            return value;
-        }
-
-        var terminalClr = Nullable.GetUnderlyingType(terminal.ClrType) ?? terminal.ClrType;
-        if (terminalClr.IsEnum)
-        {
-            terminalClr = Enum.GetUnderlyingType(terminalClr);
-        }
-
-        if (valueClr == terminalClr || terminal.ClrType.IsInstanceOfType(value))
-        {
-            return terminal.DeclaringType.GetContainerColumnName() is not null
-                ? ModelBinder.ConvertJsonComparisonParameter(terminal, value)
-                : ModelBinder.ConvertToProvider(terminal, value);
-        }
-
-        return value;
-    }
-
     private static SqlNode TranslateUnary(UnaryExpression unary, IEntityType entityType, ParameterExpression entityParameter)
     {
         switch (unary.NodeType)
@@ -555,7 +453,7 @@ internal static class SetExpressionTranslator
             case ExpressionType.Convert:
             case ExpressionType.ConvertChecked:
             case ExpressionType.TypeAs:
-                return AsCast(TranslateNode(unary.Operand, entityType, entityParameter), unary);
+                return SqlOperand.AsCast(TranslateNode(unary.Operand, entityType, entityParameter), unary, normalizeEnumParameter: true);
 
             case ExpressionType.Negate:
             case ExpressionType.NegateChecked:
@@ -641,10 +539,10 @@ internal static class SetExpressionTranslator
             var rightTerminal = UnwrapNavigation(rightNode);
             if (leftNode is SqlCastNode leftCastEq && rightNode is SqlParameterNode rpCastEq && rpCastEq.Value is not null
                 && SqlOperand.TerminalProperty(leftCastEq) is { } leftCastTerminal)
-                rightNode = new SqlParameterNode(ConvertCastParameter(leftCastEq, leftCastTerminal, rpCastEq.Value));
+                rightNode = new SqlParameterNode(SqlOperand.ConvertCastParameter(leftCastEq, leftCastTerminal, rpCastEq.Value));
             else if (rightNode is SqlCastNode rightCastEq && leftNode is SqlParameterNode lpCastEq && lpCastEq.Value is not null
                 && SqlOperand.TerminalProperty(rightCastEq) is { } rightCastTerminal)
-                leftNode = new SqlParameterNode(ConvertCastParameter(rightCastEq, rightCastTerminal, lpCastEq.Value));
+                leftNode = new SqlParameterNode(SqlOperand.ConvertCastParameter(rightCastEq, rightCastTerminal, lpCastEq.Value));
             else if (leftTerminal is SqlJsonValueNode jsonLCmp && rightNode is SqlParameterNode rightJsonParam && rightJsonParam.Value is not null)
                 rightNode = new SqlParameterNode(ModelBinder.ConvertJsonComparisonParameter(jsonLCmp.ScalarProperty, rightJsonParam.Value));
             else if (rightTerminal is SqlJsonValueNode jsonRCmp && leftNode is SqlParameterNode leftJsonParam && leftJsonParam.Value is not null)
@@ -709,10 +607,10 @@ internal static class SetExpressionTranslator
                 var rightTerminal = UnwrapNavigation(rightNode);
                 if (leftNode is SqlCastNode leftCastRel && rightNode is SqlParameterNode rpmCast && rpmCast.Value is not null
                     && SqlOperand.TerminalProperty(leftCastRel) is { } leftCastRelTerminal)
-                    rightNode = new SqlParameterNode(ConvertCastParameter(leftCastRel, leftCastRelTerminal, rpmCast.Value));
+                    rightNode = new SqlParameterNode(SqlOperand.ConvertCastParameter(leftCastRel, leftCastRelTerminal, rpmCast.Value));
                 else if (rightNode is SqlCastNode rightCastRel && leftNode is SqlParameterNode lpmCast && lpmCast.Value is not null
                     && SqlOperand.TerminalProperty(rightCastRel) is { } rightCastRelTerminal)
-                    leftNode = new SqlParameterNode(ConvertCastParameter(rightCastRel, rightCastRelTerminal, lpmCast.Value));
+                    leftNode = new SqlParameterNode(SqlOperand.ConvertCastParameter(rightCastRel, rightCastRelTerminal, lpmCast.Value));
                 else if (leftTerminal is SqlColumnNode lcc && !lcc.ConvertedInTree && rightNode is SqlParameterNode rpm && rpm.Value is not null)
                     rightNode = new SqlParameterNode(ModelBinder.ConvertToProvider(lcc.Property, rpm.Value));
                 else if (rightTerminal is SqlColumnNode rcc && !rcc.ConvertedInTree && leftNode is SqlParameterNode lpm && lpm.Value is not null)

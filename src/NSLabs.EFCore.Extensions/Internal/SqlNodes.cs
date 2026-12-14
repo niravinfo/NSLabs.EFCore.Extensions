@@ -1,3 +1,5 @@
+using System.Linq.Expressions;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
 
 namespace NSLabs.EFCore.Extensions.Internal;
@@ -279,7 +281,9 @@ internal sealed class SqlJsonValueNode(string containerColumnName, string jsonPa
 /// a node ultimately reads, when it has one (column, JSON scalar, navigation
 /// inner, bool column). Computed operands (method calls, parameters,
 /// arithmetic) have no terminal property and return null. Used for IN/LIKE
-/// null-expansion typing and parameter conversion keying.
+/// null-expansion typing and parameter conversion keying. Also hosts the
+/// cast helpers shared by both translators, so cast semantics have
+/// exactly one definition.
 /// </summary>
 internal static class SqlOperand
 {
@@ -297,4 +301,121 @@ internal static class SqlOperand
         SqlNullCheckNode nullCheck => nullCheck.Property,
         _ => null
     };
+
+    // Wraps an operand in a cast node unless EF probed no cast for it:
+    // int->int and enum->underlying are no-ops (the direct-column
+    // ConvertedInTree marking is preserved for comparison conversion), and
+    // parameter operands fold by evaluating the whole Convert expression.
+    // SET passes normalizeEnumParameter because its parameters normalize
+    // enum values to the underlying type; predicates pass the raw value.
+    public static SqlNode AsCast(SqlNode inner, UnaryExpression convert, bool normalizeEnumParameter = false)
+    {
+        if (inner is SqlParameterNode)
+        {
+            var value = ExpressionEvaluatorCache.Evaluate(convert);
+            return new SqlParameterNode(
+                normalizeEnumParameter && value is Enum enumValue
+                    ? Convert.ChangeType(enumValue, Enum.GetUnderlyingType(enumValue.GetType()))
+                    : value);
+        }
+
+        if (convert.NodeType == ExpressionType.TypeAs)
+        {
+            return inner is SqlColumnNode typeAsColumn
+                ? new SqlColumnNode(typeAsColumn.Property) { ConvertedInTree = true }
+                : inner;
+        }
+
+        if (convert.Type == typeof(object))
+        {
+            // Boxing/reference casts to object are stripped: EF emits no CAST
+            // for boxed IN items, and for explicit (object) casts on typed
+            // columns the column type drives the comparison. (Pre-cast
+            // behavior for these shapes.)
+            return inner is SqlColumnNode objectColumn
+                ? new SqlColumnNode(objectColumn.Property) { ConvertedInTree = true }
+                : inner;
+        }
+
+        var targetType = Nullable.GetUnderlyingType(convert.Type) ?? convert.Type;
+        if (targetType.IsEnum)
+        {
+            // Casts TO an enum type (compiler-generated for enum arithmetic
+            // results) are no-ops: EF translates enum values as their
+            // underlying store type throughout.
+            return inner is SqlColumnNode enumColumn
+                ? new SqlColumnNode(enumColumn.Property) { ConvertedInTree = true }
+                : inner;
+        }
+
+        var operandType = Nullable.GetUnderlyingType(convert.Operand.Type) ?? convert.Operand.Type;
+        if (operandType == targetType)
+        {
+            return inner is SqlColumnNode noopColumn
+                ? new SqlColumnNode(noopColumn.Property) { ConvertedInTree = true }
+                : inner;
+        }
+
+        var terminal = TerminalProperty(inner);
+        if (terminal is not null)
+        {
+            var terminalClr = Nullable.GetUnderlyingType(terminal.ClrType) ?? terminal.ClrType;
+            var noOp = terminalClr == targetType
+                || (terminalClr.IsEnum && Enum.GetUnderlyingType(terminalClr) == targetType);
+            if (noOp)
+            {
+                return inner is SqlColumnNode termColumn
+                    ? new SqlColumnNode(termColumn.Property) { ConvertedInTree = true }
+                    : inner;
+            }
+        }
+
+        return new SqlCastNode(targetType, inner);
+    }
+
+    public static SqlNode UnwrapCast(SqlNode node)
+        => node is SqlCastNode cast ? cast.Inner : node;
+
+    // Comparison parameter under a cast: values already in the cast-target
+    // domain pass through; values in the terminal domain convert through
+    // the terminal property (JSON-aware for JSON terminals).
+    public static object? ConvertCastParameter(SqlCastNode cast, IProperty terminal, object? value)
+    {
+        if (value is null)
+        {
+            return value;
+        }
+
+        var valueType = value.GetType();
+        var valueClr = Nullable.GetUnderlyingType(valueType) ?? valueType;
+        if (valueClr == cast.TargetType)
+        {
+            return value;
+        }
+
+        var terminalClr = Nullable.GetUnderlyingType(terminal.ClrType) ?? terminal.ClrType;
+        if (terminalClr.IsEnum)
+        {
+            terminalClr = Enum.GetUnderlyingType(terminalClr);
+        }
+
+        if (valueClr == terminalClr || terminal.ClrType.IsInstanceOfType(value))
+        {
+            return terminal.DeclaringType.GetContainerColumnName() is not null
+                ? ModelBinder.ConvertJsonComparisonParameter(terminal, value)
+                : ModelBinder.ConvertToProvider(terminal, value);
+        }
+
+        return value;
+    }
+
+    // Substring start adjustment (0-based to 1-based), folding int/long
+    // parameters instead of emitting an addition node.
+    public static SqlNode AddOne(SqlNode node)
+        => node switch
+        {
+            SqlParameterNode p when p.Value is int i => new SqlParameterNode(i + 1),
+            SqlParameterNode p when p.Value is long l => new SqlParameterNode(l + 1),
+            _ => new SqlBinaryNode(SqlBinaryOperator.Add, node, new SqlParameterNode(1))
+        };
 }

@@ -38,108 +38,7 @@ internal static class LinqPredicateTranslator
     private static SqlNode TranslateConverted(UnaryExpression convert, IEntityType entityType, ParameterExpression entityParameter)
     {
         var inner = Translate(convert.Operand, entityType, entityParameter);
-        return AsCast(inner, convert);
-    }
-
-    // Wraps an operand in a cast node unless EF probed no cast for it:
-    // int->int and enum->underlying are no-ops (the direct-column
-    // ConvertedInTree marking is preserved for comparison conversion), and
-    // parameter operands fold by evaluating the whole Convert expression.
-    private static SqlNode AsCast(SqlNode inner, UnaryExpression convert)
-    {
-        if (inner is SqlParameterNode)
-        {
-            return new SqlParameterNode(Evaluate(convert));
-        }
-
-        if (convert.NodeType == ExpressionType.TypeAs)
-        {
-            return inner is SqlColumnNode typeAsColumn
-                ? new SqlColumnNode(typeAsColumn.Property) { ConvertedInTree = true }
-                : inner;
-        }
-
-        if (convert.Type == typeof(object))
-        {
-            // Boxing/reference casts to object are stripped: EF emits no CAST
-            // for boxed IN items, and for explicit (object) casts on typed
-            // columns the column type drives the comparison. (Pre-cast
-            // behavior for these shapes.)
-            return inner is SqlColumnNode objectColumn
-                ? new SqlColumnNode(objectColumn.Property) { ConvertedInTree = true }
-                : inner;
-        }
-
-        var targetType = Nullable.GetUnderlyingType(convert.Type) ?? convert.Type;
-        if (targetType.IsEnum)
-        {
-            // Casts TO an enum type (compiler-generated for enum arithmetic
-            // results) are no-ops: EF translates enum values as their
-            // underlying store type throughout.
-            return inner is SqlColumnNode enumColumn
-                ? new SqlColumnNode(enumColumn.Property) { ConvertedInTree = true }
-                : inner;
-        }
-
-        var operandType = Nullable.GetUnderlyingType(convert.Operand.Type) ?? convert.Operand.Type;
-        if (operandType == targetType)
-        {
-            return inner is SqlColumnNode noopColumn
-                ? new SqlColumnNode(noopColumn.Property) { ConvertedInTree = true }
-                : inner;
-        }
-
-        var terminal = SqlOperand.TerminalProperty(inner);
-        if (terminal is not null)
-        {
-            var terminalClr = Nullable.GetUnderlyingType(terminal.ClrType) ?? terminal.ClrType;
-            var noOp = terminalClr == targetType
-                || (terminalClr.IsEnum && Enum.GetUnderlyingType(terminalClr) == targetType);
-            if (noOp)
-            {
-                return inner is SqlColumnNode termColumn
-                    ? new SqlColumnNode(termColumn.Property) { ConvertedInTree = true }
-                    : inner;
-            }
-        }
-
-        return new SqlCastNode(targetType, inner);
-    }
-
-    private static SqlNode UnwrapCast(SqlNode node)
-        => node is SqlCastNode cast ? cast.Inner : node;
-
-    // Comparison parameter under a cast: values already in the cast-target
-    // domain pass through; values in the terminal domain convert through
-    // the terminal property (JSON-aware for JSON terminals).
-    private static object? ConvertCastParameter(SqlCastNode cast, IProperty terminal, object? value)
-    {
-        if (value is null)
-        {
-            return value;
-        }
-
-        var valueType = value.GetType();
-        var valueClr = Nullable.GetUnderlyingType(valueType) ?? valueType;
-        if (valueClr == cast.TargetType)
-        {
-            return value;
-        }
-
-        var terminalClr = Nullable.GetUnderlyingType(terminal.ClrType) ?? terminal.ClrType;
-        if (terminalClr.IsEnum)
-        {
-            terminalClr = Enum.GetUnderlyingType(terminalClr);
-        }
-
-        if (valueClr == terminalClr || terminal.ClrType.IsInstanceOfType(value))
-        {
-            return terminal.DeclaringType.GetContainerColumnName() is not null
-                ? ModelBinder.ConvertJsonComparisonParameter(terminal, value)
-                : ModelBinder.ConvertToProvider(terminal, value);
-        }
-
-        return value;
+        return SqlOperand.AsCast(inner, convert);
     }
 
     private static SqlNode TranslateBinary(BinaryExpression node, IEntityType entityType, ParameterExpression entityParameter)
@@ -153,7 +52,7 @@ internal static class LinqPredicateTranslator
             case ExpressionType.NotEqual:
                 var isNotEqual = node.NodeType == ExpressionType.NotEqual;
 
-                if (UnwrapCast(left) is SqlColumnNode leftColumn && right is SqlParameterNode rightParam)
+                if (SqlOperand.UnwrapCast(left) is SqlColumnNode leftColumn && right is SqlParameterNode rightParam)
                 {
                     if (rightParam.Value is null)
                     {
@@ -163,7 +62,7 @@ internal static class LinqPredicateTranslator
                     }
 
                     var convertedValue = left is SqlCastNode leftCastNode
-                        ? ConvertCastParameter(leftCastNode, leftColumn.Property, rightParam.Value)
+                        ? SqlOperand.ConvertCastParameter(leftCastNode, leftColumn.Property, rightParam.Value)
                         : leftColumn.ConvertedInTree
                             ? rightParam.Value
                             : ModelBinder.ConvertToProvider(leftColumn.Property, rightParam.Value);
@@ -174,7 +73,7 @@ internal static class LinqPredicateTranslator
                         new SqlParameterNode(convertedValue));
                 }
 
-                if (UnwrapCast(right) is SqlColumnNode rightColumn && left is SqlParameterNode leftParam)
+                if (SqlOperand.UnwrapCast(right) is SqlColumnNode rightColumn && left is SqlParameterNode leftParam)
                 {
                     if (leftParam.Value is null)
                     {
@@ -184,7 +83,7 @@ internal static class LinqPredicateTranslator
                     }
 
                     var convertedValue = right is SqlCastNode rightCastNode
-                        ? ConvertCastParameter(rightCastNode, rightColumn.Property, leftParam.Value)
+                        ? SqlOperand.ConvertCastParameter(rightCastNode, rightColumn.Property, leftParam.Value)
                         : rightColumn.ConvertedInTree
                             ? leftParam.Value
                             : ModelBinder.ConvertToProvider(rightColumn.Property, leftParam.Value);
@@ -199,14 +98,14 @@ internal static class LinqPredicateTranslator
                 // JSON_VALUE(...) = @null is UNKNOWN for every row and matches nothing,
                 // while C#/EF semantics expect NULL (a path miss or a NULL container) to
                 // satisfy == null (review fix round 1).
-                if (UnwrapCast(left) is SqlJsonValueNode jsonLeft && right is SqlParameterNode jsonRightParam && jsonRightParam.Value is null)
+                if (SqlOperand.UnwrapCast(left) is SqlJsonValueNode jsonLeft && right is SqlParameterNode jsonRightParam && jsonRightParam.Value is null)
                 {
                     return left is SqlCastNode
                         ? SqlNullCheckNode.ForOperand(left, isNotNull: isNotEqual)
                         : SqlNullCheckNode.Json(jsonLeft, isNotNull: isNotEqual);
                 }
 
-                if (UnwrapCast(right) is SqlJsonValueNode jsonRight && left is SqlParameterNode jsonLeftParam && jsonLeftParam.Value is null)
+                if (SqlOperand.UnwrapCast(right) is SqlJsonValueNode jsonRight && left is SqlParameterNode jsonLeftParam && jsonLeftParam.Value is null)
                 {
                     return right is SqlCastNode
                         ? SqlNullCheckNode.ForOperand(right, isNotNull: isNotEqual)
@@ -216,16 +115,16 @@ internal static class LinqPredicateTranslator
                 // Non-null JSON comparisons convert the parameter through the terminal
                 // scalar's converter, exactly like the column branches above: the stored
                 // JSON representation is the provider value (enum-as-string: "Shipped").
-                if (UnwrapCast(left) is SqlJsonValueNode jsonLeftCmp && right is SqlParameterNode jsonRightCmpParam && jsonRightCmpParam.Value is not null)
+                if (SqlOperand.UnwrapCast(left) is SqlJsonValueNode jsonLeftCmp && right is SqlParameterNode jsonRightCmpParam && jsonRightCmpParam.Value is not null)
                 {
                     right = new SqlParameterNode(left is SqlCastNode leftCastJson
-                        ? ConvertCastParameter(leftCastJson, jsonLeftCmp.ScalarProperty, jsonRightCmpParam.Value)
+                        ? SqlOperand.ConvertCastParameter(leftCastJson, jsonLeftCmp.ScalarProperty, jsonRightCmpParam.Value)
                         : ModelBinder.ConvertJsonComparisonParameter(jsonLeftCmp.ScalarProperty, jsonRightCmpParam.Value));
                 }
-                else if (UnwrapCast(right) is SqlJsonValueNode jsonRightCmp && left is SqlParameterNode jsonLeftCmpParam && jsonLeftCmpParam.Value is not null)
+                else if (SqlOperand.UnwrapCast(right) is SqlJsonValueNode jsonRightCmp && left is SqlParameterNode jsonLeftCmpParam && jsonLeftCmpParam.Value is not null)
                 {
                     left = new SqlParameterNode(right is SqlCastNode rightCastJson
-                        ? ConvertCastParameter(rightCastJson, jsonRightCmp.ScalarProperty, jsonLeftCmpParam.Value)
+                        ? SqlOperand.ConvertCastParameter(rightCastJson, jsonRightCmp.ScalarProperty, jsonLeftCmpParam.Value)
                         : ModelBinder.ConvertJsonComparisonParameter(jsonRightCmp.ScalarProperty, jsonLeftCmpParam.Value));
                 }
 
@@ -541,7 +440,7 @@ internal static class LinqPredicateTranslator
                 case "Substring" when call.Arguments.Count == 1 || call.Arguments.Count == 2:
                 {
                     var target = Translate(call.Object, entityType, entityParameter);
-                    var start = AddOne(Translate(call.Arguments[0], entityType, entityParameter));
+                    var start = SqlOperand.AddOne(Translate(call.Arguments[0], entityType, entityParameter));
                     if (call.Arguments.Count == 1)
                     {
                         return new SqlMethodCallNode("SUBSTRING", [target, start, new SqlMethodCallNode("LEN", [target])]);
@@ -840,14 +739,6 @@ internal static class LinqPredicateTranslator
 
     private static object? Evaluate(Expression expression)
         => ExpressionEvaluatorCache.Evaluate(expression);
-
-    private static SqlNode AddOne(SqlNode node)
-        => node switch
-        {
-            SqlParameterNode p when p.Value is int i => new SqlParameterNode(i + 1),
-            SqlParameterNode p when p.Value is long l => new SqlParameterNode(l + 1),
-            _ => new SqlBinaryNode(SqlBinaryOperator.Add, node, new SqlParameterNode(1))
-        };
 
     private static SqlBinaryOperator ToArithmeticOperator(ExpressionType type) => type switch
     {
