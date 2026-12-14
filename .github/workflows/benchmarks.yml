@@ -135,5 +135,5 @@ jobs:
           path: |
             candidate/BenchmarkDotNet.Artifacts/
             baseline/BenchmarkDotNet.Artifacts/
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 90
