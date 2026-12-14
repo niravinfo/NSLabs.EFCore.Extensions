@@ -64,4 +64,25 @@ public class EfParityCastGoldenSqlTests
             .Set(x => x.Key3, 1)));
         Assert.DoesNotContain("\"Status\"::", sql2);
     }
+
+    [Fact]
+    public void ObjectArrayContains_renders_plain_any_without_cast()
+    {
+        var objs = new object[] { 1, 2 };
+        var (sql, _) = NpgsqlHarness.GenerateSingle(b => b.Update<Item>(op => op
+            .Where(x => objs.Contains(x.Key2))
+            .Set(x => x.Key3, 1)));
+        Assert.Contains("\"Key2\" = ANY (", sql);
+        Assert.DoesNotContain("::", sql);
+    }
+
+    [Fact]
+    public void ObjectCastEquality_renders_plain_column()
+    {
+        var (sql, _) = NpgsqlHarness.GenerateSingle(b => b.Update<Item>(op => op
+            .Where(x => (object)x.Key1 == "a")
+            .Set(x => x.Key3, 1)));
+        Assert.Contains("\"Key1\" = @p", sql);
+        Assert.DoesNotContain("::", sql);
+    }
 }

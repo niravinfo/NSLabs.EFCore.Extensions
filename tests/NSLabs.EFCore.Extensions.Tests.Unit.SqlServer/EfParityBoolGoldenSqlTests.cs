@@ -86,6 +86,28 @@ public class EfParityBoolGoldenSqlTests
     }
 
     [Fact]
+    public void JsonBoolPatch_like_root_throws()
+    {
+        var ex = Assert.Throws<NotSupportedException>(() => Harness.GenerateSingle(b => b.Update<JsonEnumCustomer>(op => op
+            .Where(x => x.Id == 1)
+            .Set(x => x.Contact.Vip, x => x.Name.Contains("A")))));
+        Assert.Contains("JSON", ex.Message);
+    }
+
+    [Fact]
+    public void JsonBoolPatch_ternary_predicate_branch_throws()
+    {
+        // A predicate in a ternary branch is still not a value expression in
+        // T-SQL: CASE WHEN ... THEN [Id] > @p inside JSON_MODIFY is invalid,
+        // so predicate-shaped branches throw like predicate roots. Ternaries
+        // with constant branches (CASE WHEN ... THEN @p ELSE @p) still work.
+        var ex = Assert.Throws<NotSupportedException>(() => Harness.GenerateSingle(b => b.Update<JsonEnumCustomer>(op => op
+            .Where(x => x.Id == 1)
+            .Set(x => x.Contact.Vip, x => x.Id > 1 ? x.Id > 2 : false))));
+        Assert.Contains("JSON", ex.Message);
+    }
+
+    [Fact]
     public void BareNullCheck_bool_target_renders_case_when_is_null()
     {
         var (sql, _) = Harness.GenerateSingle(b => b.Update<Item>(op => op

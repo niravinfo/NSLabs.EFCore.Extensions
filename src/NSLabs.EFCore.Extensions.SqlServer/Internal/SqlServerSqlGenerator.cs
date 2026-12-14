@@ -470,6 +470,11 @@ internal static class SqlServerSqlGenerator
             or SqlBinaryOperator.LessThan or SqlBinaryOperator.LessThanOrEqual
             or SqlBinaryOperator.GreaterThan or SqlBinaryOperator.GreaterThanOrEqual
             or SqlBinaryOperator.And or SqlBinaryOperator.Or,
+        // A predicate in a ternary branch is equally not a value expression
+        // (CASE WHEN ... THEN [Id] > @p ...), so conditional branches recurse;
+        // the test position is a predicate context and stays unchecked.
+        SqlConditionalNode conditional => IsPredicateShaped(conditional.IfTrue)
+            || IsPredicateShaped(conditional.IfFalse),
         _ => false
     };
 
@@ -521,7 +526,7 @@ internal static class SqlServerSqlGenerator
                 if (IsPredicateShaped(assignment.ValueExpression))
                 {
                     throw new NotSupportedException(
-                        $"Computed JSON patch for '{assignment.JsonPatchPath}' has a predicate-shaped value, which cannot be emitted inside JSON_MODIFY on SQL Server. Use a constant value or a ternary (CASE WHEN ...) value instead.");
+                        $"Computed JSON patch for '{assignment.JsonPatchPath}' has a predicate-shaped value, which cannot be emitted inside JSON_MODIFY on SQL Server. Use a constant value or a ternary (CASE WHEN ...) with constant branches instead.");
                 }
 
                 emitter.Emit(sql, assignment.ValueExpression, entityType, alias);

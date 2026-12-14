@@ -74,4 +74,15 @@ public class EfParityCastGoldenSqlTests
         Assert.Contains("\"Key1\" = @p", sql);
         Assert.DoesNotContain("CAST(", sql);
     }
+
+    [Fact]
+    public void ObjectArrayContains_renders_plain_in_without_cast()
+    {
+        var objs = new object[] { 1, 2 };
+        var (sql, _) = SqliteHarness.GenerateSingle(b => b.Update<Item>(op => op
+            .Where(x => objs.Contains(x.Key2))
+            .Set(x => x.Key3, 1)));
+        Assert.Contains("\"Key2\" IN (", sql);
+        Assert.DoesNotContain("CAST(", sql);
+    }
 }

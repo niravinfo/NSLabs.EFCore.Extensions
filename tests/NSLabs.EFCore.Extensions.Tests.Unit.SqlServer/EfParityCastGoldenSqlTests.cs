@@ -106,4 +106,24 @@ public class EfParityCastGoldenSqlTests
         Assert.Contains("CASE WHEN [Key1] = @p", sql);
         Assert.DoesNotContain("CAST(", sql);
     }
+
+    [Fact]
+    public void ObjectCastJsonEquality_renders_plain_json_read()
+    {
+        var (sql, _) = Harness.GenerateSingle(b => b.Update<Customer>(op => op
+            .Where(x => (object)x.Contact.ZipCode == (object)123)
+            .Set(x => x.Name, "n")));
+        Assert.Contains("CAST(JSON_VALUE([Contact], '$.ZipCode') AS int) = @p", sql);
+        Assert.DoesNotContain("AS float", sql);
+    }
+
+    [Fact]
+    public void ObjectCastFlattenedEquality_renders_plain_column()
+    {
+        var (sql, _) = Harness.GenerateSingle(b => b.Update<Item>(op => op
+            .Where(x => (object)x.Details.Zone == (object)2)
+            .Set(x => x.Key3, 1)));
+        Assert.Contains("[Details_Zone] = @p", sql);
+        Assert.DoesNotContain("CAST(", sql);
+    }
 }
